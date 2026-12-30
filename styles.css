@@ -841,6 +841,11 @@
   font-size: var(--font-ui-medium);
 }
 
+.vault-agent-audio-player {
+  width: 100%;
+  margin: 6px 0 10px;
+}
+
 .vault-agent-result-details {
   margin-bottom: 8px;
   border: 1px solid var(--background-modifier-border);

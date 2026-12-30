@@ -15,6 +15,7 @@ export type GeminiThinkingLevel =
 
 export type TranscriptionProviderMode =
   | "auto"
+  | "gemini-multimodal"
   | "gemini"
   | "openai-compatible";
 
@@ -27,6 +28,7 @@ export interface GeminiSettings {
   thinkingLevel: GeminiThinkingLevel;
   showThinking: boolean;
   transcribeModel: string;
+  multimodalTranscribeModel: string;
   transcribeMode: GeminiTranscribeMode;
   transcribeLanguages: string;
   customVocabulary: string;
@@ -75,6 +77,7 @@ export const GEMINI_PRESET_MODELS: Array<{ id: string; label: string }> = [
   { id: "gemini-helium", label: "Gemini Helium（推荐默认 · 快速均衡）" },
   { id: "gemini-4-neon", label: "Gemini 4 Neon（强推理 · 极速）" },
   { id: "gemini-4-carbon", label: "Gemini 4 Carbon（深度推理 · 旗舰）" },
+  { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen（稳定备用）" },
   { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite（超快 · 低成本）" },
 ];
 
@@ -122,8 +125,9 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     thinkingLevel: "default",
     showThinking: true,
     transcribeModel: "gemini-transcribe-1",
+    multimodalTranscribeModel: "",
     transcribeMode: "smart",
-    transcribeLanguages: "",
+    transcribeLanguages: "cmn-Hans-CN",
     customVocabulary: "",
   },
   openai: {

@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
   GEMINI_API_REVISION,
   GeminiChatProvider,
+  normalizeGeminiLanguageCodes,
   transcribeWithGemini,
+  transcribeWithGeminiMultimodal,
 } from "../src/providers/gemini";
 import { DEFAULT_SETTINGS } from "../src/types";
 
@@ -236,7 +238,7 @@ describe("transcribeWithGemini", () => {
     expect(tc.mode).toBe("smart");
     expect(tc.diarization_mode).toBeUndefined();
     expect(tc.timestamp_granularities).toBeUndefined();
-    expect(tc.language_codes).toEqual(["zh-CN", "en-US"]);
+    expect(tc.language_codes).toEqual(["cmn-Hans-CN", "en-US"]);
     expect(tc.custom_vocabulary).toEqual(["Obsidian", "Gemini"]);
     expect(res.text).toBe("你好，这是测试转写。");
   });
@@ -297,5 +299,143 @@ describe("transcribeWithGemini", () => {
       .transcription_config as Record<string, unknown>;
     expect(tc.mode).toEqual({ type: "verbatim", diarization_mode: "speaker" });
     expect(res.text).toBe("spk:0 你好");
+  });
+});
+
+describe("normalizeGeminiLanguageCodes", () => {
+  it("maps zh-CN/zh/cmn to cmn-Hans-CN, zh-HK/yue to yue-Hant-HK, and auto to []", () => {
+    expect(normalizeGeminiLanguageCodes("zh-CN")).toEqual(["cmn-Hans-CN"]);
+    expect(normalizeGeminiLanguageCodes("zh, en-US, cmn")).toEqual(["cmn-Hans-CN", "en-US"]);
+    expect(normalizeGeminiLanguageCodes("zh-HK")).toEqual(["yue-Hant-HK"]);
+    expect(normalizeGeminiLanguageCodes("auto")).toEqual([]);
+    expect(normalizeGeminiLanguageCodes("自动")).toEqual([]);
+  });
+});
+
+describe("transcribeWithGeminiMultimodal & transient retry", () => {
+  it("hits /v1/interactions with Chinese prompt, inline audio, custom vocab, and strips outer fences", async () => {
+    let capturedUrl = "";
+    let capturedBody: Record<string, unknown> = {};
+    const requestUrlMock = vi.fn(async (param: { url: string; body?: string | ArrayBuffer }) => {
+      capturedUrl = param.url;
+      capturedBody = JSON.parse(String(param.body ?? "{}"));
+      return {
+        status: 200,
+        headers: {},
+        arrayBuffer: new ArrayBuffer(0),
+        text: "",
+        json: {
+          steps: [
+            {
+              type: "model_output",
+              content: [{ type: "text", text: "```text\n今天我们讨论 Obsidian 插件优化。\n```" }],
+            },
+          ],
+        },
+      };
+    });
+
+    const res = await transcribeWithGeminiMultimodal(
+      {
+        ...DEFAULT_SETTINGS.gemini,
+        apiKey: "test-key",
+        model: "gemini-helium",
+        customVocabulary: "Obsidian, Gemini",
+      },
+      new Uint8Array([1, 2, 3, 4]).buffer,
+      "voice.m4a",
+      "audio/mp4",
+      { mode: "smart" },
+      { requestUrlImpl: requestUrlMock, retryDelaysMs: [0, 0] }
+    );
+
+    expect(capturedUrl).toBe("https://generativelanguage.googleapis.com/v1/interactions");
+    expect(capturedBody.model).toBe("gemini-helium");
+    const input = capturedBody.input as Array<Record<string, unknown>>;
+    expect(input[0].type).toBe("text");
+    expect(String(input[0].text)).toContain("简体中文");
+    expect(String(input[0].text)).toContain("Obsidian、Gemini");
+    expect(input[1].mime_type).toBe("audio/m4a");
+    expect(res.text).toBe("今天我们讨论 Obsidian 插件优化。");
+    expect(res.model).toBe("gemini-helium");
+  });
+
+  it("retries transient 503 and falls back to gemini-3.5-flash-lite if primary stays unavailable", async () => {
+    const modelsTried: string[] = [];
+    const requestUrlMock = vi.fn(async (param: { url: string; body?: string | ArrayBuffer }) => {
+      const body = JSON.parse(String(param.body ?? "{}"));
+      modelsTried.push(String(body.model));
+      if (body.model === "gemini-helium") {
+        return {
+          status: 503,
+          headers: {},
+          arrayBuffer: new ArrayBuffer(0),
+          text: '{"error":{"message":"high demand","code":"service_unavailable"}}',
+          json: {},
+        };
+      }
+      return {
+        status: 200,
+        headers: {},
+        arrayBuffer: new ArrayBuffer(0),
+        text: "",
+        json: {
+          steps: [{ type: "model_output", content: [{ type: "text", text: "回退成功" }] }],
+        },
+      };
+    });
+
+    const res = await transcribeWithGeminiMultimodal(
+      { ...DEFAULT_SETTINGS.gemini, apiKey: "test-key", model: "gemini-helium" },
+      new Uint8Array([1, 2, 3]).buffer,
+      "voice.m4a",
+      "audio/m4a",
+      {},
+      { requestUrlImpl: requestUrlMock, retryDelaysMs: [0] }
+    );
+
+    expect(modelsTried).toEqual(["gemini-helium", "gemini-helium", "gemini-3.5-flash-lite"]);
+    expect(res.model).toBe("gemini-3.5-flash-lite");
+    expect(res.text).toBe("回退成功");
+  });
+
+  it("succeeds when transient 503 clears on second attempt", async () => {
+    let calls = 0;
+    const requestUrlMock = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          status: 503,
+          headers: {},
+          arrayBuffer: new ArrayBuffer(0),
+          text: '{"error":{"message":"busy"}}',
+          json: {},
+        };
+      }
+      return {
+        status: 200,
+        headers: {},
+        arrayBuffer: new ArrayBuffer(0),
+        text: "",
+        json: {
+          steps: [{ type: "model_output", content: [{ type: "text", text: "OK" }] }],
+        },
+      };
+    });
+
+    const provider = new GeminiChatProvider(
+      { ...DEFAULT_SETTINGS.gemini, apiKey: "test-key" },
+      { ...DEFAULT_SETTINGS.network, forceRequestUrl: true },
+      { requestUrlImpl: requestUrlMock, retryDelaysMs: [0, 0] }
+    );
+
+    const res = await provider.runTurn({
+      messages: [{ id: "u1", role: "user", content: "hi", timestamp: 1 }],
+      systemInstruction: "sys",
+      tools: [],
+    });
+
+    expect(calls).toBe(2);
+    expect(res.content).toBe("OK");
   });
 });

@@ -19,6 +19,57 @@ export class HttpStatusError extends Error {
   }
 }
 
+const RETRYABLE_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
+const DEFAULT_RETRY_DELAYS_MS = [1500, 3000];
+
+export function isRetryableHttpError(err: unknown): err is HttpStatusError {
+  return err instanceof HttpStatusError && RETRYABLE_HTTP_STATUSES.has(err.status);
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error("已取消"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("已取消"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export async function withTransientRetry<T>(
+  fn: () => Promise<T>,
+  options: {
+    signal?: AbortSignal;
+    delaysMs?: number[];
+    onRetry?: (attempt: number, status: number) => void;
+  } = {}
+): Promise<T> {
+  const delays = options.delaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (
+        attempt >= delays.length ||
+        options.signal?.aborted ||
+        !isRetryableHttpError(err)
+      ) {
+        throw err;
+      }
+      options.onRetry?.(attempt + 1, err.status);
+      await sleepAbortable(delays[attempt], options.signal);
+    }
+  }
+}
+
 export type RequestUrlFn = (param: RequestUrlParam) => Promise<RequestUrlResponse>;
 
 export interface HttpJsonOptions {

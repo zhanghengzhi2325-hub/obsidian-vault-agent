@@ -7,6 +7,7 @@ import {
   type PipelineOutput,
 } from "../audio/pipeline";
 import { MobileAudioRecorder } from "../audio/recorder";
+import { resolveTranscriptionEngine, type TranscriptionEngine } from "../providers";
 import { getParentFolder, normalizeVaultPath } from "../tools/path-utils";
 import { ensureFolderExists } from "../tools/vault-tools";
 import type { GeminiTranscribeMode, PluginSettings } from "../types";
@@ -24,6 +25,7 @@ export class AudioTranscribeModal extends Modal {
   private activeTab: AudioModalTab;
   private recorder = new MobileAudioRecorder();
   private abortController: AbortController | null = null;
+  private engine: TranscriptionEngine;
   private mode: GeminiTranscribeMode;
   private autoSummarize: boolean;
   private statusText = "";
@@ -46,6 +48,7 @@ export class AudioTranscribeModal extends Modal {
       ? "vault"
       : options.initialTab ?? "record";
     this.selectedAudioFile = options.initialFile ?? null;
+    this.engine = resolveTranscriptionEngine(settings);
     this.mode = settings.gemini.transcribeMode;
     this.autoSummarize = settings.audio.autoSummarizeAfterTranscribe;
   }
@@ -103,6 +106,23 @@ export class AudioTranscribeModal extends Modal {
 
     // Transcription options
     const optsRow = contentEl.createDiv({ cls: "vault-agent-audio-options" });
+
+    const engineLabel = optsRow.createEl("label", { cls: "vault-agent-inline-label" });
+    engineLabel.createSpan({ text: "转写引擎" });
+    const engineSelect = engineLabel.createEl("select", { cls: "dropdown" });
+    const engineOptions: Array<[TranscriptionEngine, string]> = [
+      ["gemini-multimodal", "多模态高精度（中文推荐）"],
+      ["gemini-transcribe", "Transcribe-1（快速省钱）"],
+      ["openai-compatible", "OpenAI 兼容"],
+    ];
+    for (const [val, label] of engineOptions) {
+      const opt = engineSelect.createEl("option", { value: val, text: label });
+      if (val === this.engine) opt.selected = true;
+    }
+    engineSelect.addEventListener("change", () => {
+      this.engine = engineSelect.value as TranscriptionEngine;
+    });
+
     const modeLabel = optsRow.createEl("label", { cls: "vault-agent-inline-label" });
     modeLabel.createSpan({ text: "转写模式" });
     const select = modeLabel.createEl("select", { cls: "dropdown" });
@@ -284,6 +304,14 @@ export class AudioTranscribeModal extends Modal {
       cls: "vault-agent-result-title",
     });
 
+    if (this.selectedAudioFile) {
+      const audioEl = result.createEl("audio", {
+        cls: "vault-agent-audio-player",
+        attr: { controls: "true", preload: "metadata" },
+      });
+      audioEl.src = this.app.vault.getResourcePath(this.selectedAudioFile);
+    }
+
     if (output.summaryText) {
       const sumDetails = result.createEl("details", { cls: "vault-agent-result-details" });
       sumDetails.open = true;
@@ -305,6 +333,16 @@ export class AudioTranscribeModal extends Modal {
     });
 
     const actions = result.createDiv({ cls: "vault-agent-modal-actions" });
+
+    if (this.selectedAudioFile) {
+      const fileToRetry = this.selectedAudioFile;
+      const retryBtn = actions.createEl("button", { text: "重新转写", cls: "vault-agent-btn" });
+      retryBtn.type = "button";
+      retryBtn.disabled = this.isBusy;
+      retryBtn.addEventListener("click", () => {
+        void this.runPipelineForFile(fileToRetry);
+      });
+    }
 
     const copyBtn = actions.createEl("button", { text: "复制转写", cls: "vault-agent-btn" });
     copyBtn.type = "button";
@@ -427,6 +465,7 @@ export class AudioTranscribeModal extends Modal {
         this.settings,
         file,
         {
+          engine: this.engine,
           mode: this.mode,
           autoSummarize: this.autoSummarize,
           signal: controller.signal,

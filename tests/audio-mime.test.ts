@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   getExtensionFromMime,
   normalizeGeminiAudioMime,
   pickSupportedRecorderMimeType,
 } from "../src/audio/mime";
+import { MobileAudioRecorder } from "../src/audio/recorder";
 import { arrayBufferToBase64 } from "../src/providers/http";
 
 describe("audio MIME helpers & chunked base64", () => {
@@ -35,5 +36,61 @@ describe("audio MIME helpers & chunked base64", () => {
     const b64 = arrayBufferToBase64(bytes.buffer);
     const expected = Buffer.from(bytes).toString("base64");
     expect(b64).toBe(expected);
+  });
+});
+
+describe("MobileAudioRecorder", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("starts MediaRecorder without timeslice and requests speech-clarity constraints", async () => {
+    const startSpy = vi.fn();
+    const stopTrackSpy = vi.fn();
+    const getUserMediaSpy = vi.fn(async () => ({
+      getTracks: () => [{ stop: stopTrackSpy }],
+    }));
+
+    class FakeMediaRecorder {
+      static isTypeSupported(mime: string) {
+        return mime === "audio/mp4";
+      }
+      state = "inactive";
+      mimeType = "audio/mp4";
+      ondataavailable: ((ev: BlobEvent) => void) | null = null;
+      constructor(_stream: MediaStream, _opts?: MediaRecorderOptions) {}
+      start(...args: unknown[]) {
+        startSpy(...args);
+        this.state = "recording";
+      }
+      stop() {
+        this.state = "inactive";
+      }
+      addEventListener() {}
+    }
+
+    vi.stubGlobal("navigator", {
+      mediaDevices: { getUserMedia: getUserMediaSpy },
+    });
+    vi.stubGlobal("MediaRecorder", FakeMediaRecorder);
+
+    const recorder = new MobileAudioRecorder();
+    await recorder.start();
+
+    expect(getUserMediaSpy).toHaveBeenCalledWith({
+      audio: {
+        channelCount: 1,
+        sampleRate: 48000,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(startSpy).toHaveBeenCalledWith();
+
+    recorder.cancel();
+    expect(stopTrackSpy).toHaveBeenCalledTimes(1);
   });
 });

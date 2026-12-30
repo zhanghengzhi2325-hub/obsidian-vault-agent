@@ -99,10 +99,11 @@ export class VaultAgentSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("转写服务商")
-      .setDesc("自动模式会优先使用 Gemini Transcribe 1（如已填 Gemini Key），否则回退到 OpenAI 兼容转写接口。")
+      .setDesc("自动模式优先使用 Gemini 多模态高精度转写（中文/中英混说最准）；若需长录音低成本快速转写，可切到 Gemini Transcribe 1。")
       .addDropdown((dd) => {
-        dd.addOption("auto", "自动选择（推荐）")
-          .addOption("gemini", "Gemini Transcribe 1（原生）")
+        dd.addOption("auto", "自动选择（推荐 · 优先 Gemini 多模态高精度）")
+          .addOption("gemini-multimodal", "Gemini 多模态高精度（中文/中英混说最准）")
+          .addOption("gemini", "Gemini Transcribe 1（专用快速语音模型，超长录音省钱）")
           .addOption("openai-compatible", "OpenAI 兼容（/audio/transcriptions）")
           .setValue(s.audio.transcriptionProvider)
           .onChange(async (val) => {
@@ -112,8 +113,21 @@ export class VaultAgentSettingTab extends PluginSettingTab {
       });
 
     new Setting(containerEl)
-      .setName("Gemini 转写模型")
-      .setDesc("默认使用 gemini-transcribe-1（走 v1beta 接口）。")
+      .setName("多模态转写模型（可选）")
+      .setDesc("使用「Gemini 多模态高精度」引擎时的模型 ID；留空则跟随当前 Gemini 对话模型。")
+      .addText((text) => {
+        text
+          .setPlaceholder("留空则跟随当前 Gemini 对话模型")
+          .setValue(s.gemini.multimodalTranscribeModel)
+          .onChange(async (val) => {
+            s.gemini.multimodalTranscribeModel = val.trim();
+            await this.persist();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("Gemini 专用转写模型")
+      .setDesc("仅在选择「Gemini Transcribe 1」引擎时使用（默认 gemini-transcribe-1，走 v1beta 接口）。")
       .addText((text) => {
         text
           .setPlaceholder("gemini-transcribe-1")
@@ -140,10 +154,10 @@ export class VaultAgentSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("语言提示（可选）")
-      .setDesc("BCP-47 代码，多个用逗号分隔，例如 zh-CN,en-US；留空则自动检测。")
+      .setDesc("简体中文为 cmn-Hans-CN（填 zh-CN 会自动转换）；填 auto 开启自动检测；中英混说可填 cmn-Hans-CN,en-US。")
       .addText((text) => {
         text
-          .setPlaceholder("zh-CN,en-US")
+          .setPlaceholder("cmn-Hans-CN")
           .setValue(s.gemini.transcribeLanguages)
           .onChange(async (val) => {
             s.gemini.transcribeLanguages = val;

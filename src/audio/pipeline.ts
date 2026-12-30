@@ -1,5 +1,9 @@
 import type { App, TFile } from "obsidian";
-import { createChatProvider, transcribeAudioWithSettings } from "../providers";
+import {
+  createChatProvider,
+  transcribeAudioWithSettings,
+  type TranscriptionEngine,
+} from "../providers";
 import { ensureFolderExists } from "../tools/vault-tools";
 import {
   normalizeVaultPath,
@@ -64,6 +68,7 @@ export async function transcribeAndOptionallySummarize(
   settings: PluginSettings,
   audioFile: TFile,
   options: {
+    engine?: TranscriptionEngine;
     mode?: GeminiTranscribeMode;
     autoSummarize?: boolean;
     signal?: AbortSignal;
@@ -79,6 +84,7 @@ export async function transcribeAndOptionallySummarize(
     audioFile.name,
     undefined,
     {
+      engine: options.engine,
       mode: options.mode,
       signal: options.signal,
       onProgress: options.onProgress,

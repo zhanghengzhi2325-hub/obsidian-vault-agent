@@ -48,7 +48,23 @@ export class MobileAudioRecorder {
 
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            sampleRate: 48000,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+      } catch (constraintErr) {
+        const name = constraintErr instanceof Error ? constraintErr.name : "";
+        if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "NotFoundError" || name === "DevicesNotFoundError") {
+          throw constraintErr;
+        }
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
     } catch (err) {
       const name = err instanceof Error ? err.name : "";
       if (name === "NotAllowedError" || name === "PermissionDeniedError") {
@@ -69,11 +85,20 @@ export class MobileAudioRecorder {
 
     const chosenMime = pickSupportedRecorderMimeType();
     let recorder: MediaRecorder;
-    try {
-      recorder = chosenMime
-        ? new MediaRecorder(stream, { mimeType: chosenMime })
-        : new MediaRecorder(stream);
-    } catch {
+    if (chosenMime) {
+      try {
+        recorder = new MediaRecorder(stream, {
+          mimeType: chosenMime,
+          audioBitsPerSecond: 128000,
+        });
+      } catch {
+        try {
+          recorder = new MediaRecorder(stream, { mimeType: chosenMime });
+        } catch {
+          recorder = new MediaRecorder(stream);
+        }
+      }
+    } else {
       recorder = new MediaRecorder(stream);
     }
 
@@ -87,7 +112,8 @@ export class MobileAudioRecorder {
     };
 
     try {
-      recorder.start(1000);
+      // Omit timeslice so iOS Safari/WKWebView writes a single clean MP4 container.
+      recorder.start();
     } catch (err) {
       this.cleanup();
       throw new Error(`启动录音失败：${err instanceof Error ? err.message : String(err)}`);

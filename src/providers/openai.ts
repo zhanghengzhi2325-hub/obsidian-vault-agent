@@ -3,6 +3,7 @@ import {
   CorsOrNetworkError,
   requestJson,
   streamSSE,
+  withTransientRetry,
   type RequestUrlFn,
 } from "./http";
 import { normalizeGeminiAudioMime } from "../audio/mime";
@@ -90,6 +91,7 @@ function safeParseArgs(raw: string): Record<string, unknown> {
 export interface OpenAIClientDeps {
   fetchImpl?: typeof fetch;
   requestUrlImpl?: RequestUrlFn;
+  retryDelaysMs?: number[];
 }
 
 export class OpenAICompatibleProvider implements ChatProvider {
@@ -145,33 +147,41 @@ export class OpenAICompatibleProvider implements ChatProvider {
 
     if (shouldStream) {
       try {
-        return await this.runStreamingTurn(url, headers, payload, params.signal, params.callbacks);
+        return await withTransientRetry(
+          () => this.runStreamingTurn(url, headers, payload, params.signal, params.callbacks),
+          { signal: params.signal, delaysMs: this.deps.retryDelaysMs }
+        );
       } catch (err) {
         if (!(err instanceof CorsOrNetworkError)) {
           throw err;
         }
         params.callbacks?.onFallbackNotice?.("流式请求不可用（CORS 或网络限制），已自动切换为 requestUrl 模式。");
-        const result = await this.runNonStreamingTurn(url, headers, payload, params.callbacks);
+        const result = await this.runNonStreamingTurn(url, headers, payload, params.signal, params.callbacks);
         return { ...result, usedFallback: true };
       }
     }
 
-    return await this.runNonStreamingTurn(url, headers, payload, params.callbacks);
+    return await this.runNonStreamingTurn(url, headers, payload, params.signal, params.callbacks);
   }
 
   private async runNonStreamingTurn(
     url: string,
     headers: Record<string, string>,
     payload: Record<string, unknown>,
+    signal?: AbortSignal,
     callbacks?: StreamCallbacks
   ): Promise<ChatTurnResult> {
-    const response = await requestJson<Record<string, unknown>>({
-      url,
-      method: "POST",
-      headers,
-      body: JSON.stringify({ ...payload, stream: false }),
-      requestUrlImpl: this.deps.requestUrlImpl,
-    });
+    const response = await withTransientRetry(
+      () =>
+        requestJson<Record<string, unknown>>({
+          url,
+          method: "POST",
+          headers,
+          body: JSON.stringify({ ...payload, stream: false }),
+          requestUrlImpl: this.deps.requestUrlImpl,
+        }),
+      { signal, delaysMs: this.deps.retryDelaysMs }
+    );
 
     const choices = Array.isArray(response.choices)
       ? (response.choices as Record<string, unknown>[])
@@ -334,11 +344,18 @@ export async function transcribeWithOpenAI(
 
   options.onProgress?.(`正在通过 ${model} 转写录音...`);
 
+  const lang = options.language?.trim() || "";
+  const isChineseOrDefault =
+    !lang || lang.toLowerCase().startsWith("zh") || lang.toLowerCase().startsWith("cmn");
+  const prompt =
+    options.prompt?.trim() ||
+    (isChineseOrDefault ? "以下是简体中文语音转写，请使用简体中文和准确标点。" : undefined);
+
   const multipart = buildMultipartFormData(
     {
       model,
-      language: options.language?.trim() || undefined,
-      prompt: options.prompt?.trim() || undefined,
+      language: lang || undefined,
+      prompt,
       response_format: "json",
     },
     {
@@ -349,16 +366,20 @@ export async function transcribeWithOpenAI(
     }
   );
 
-  const response = await requestJson<{ text?: string }>({
-    url: `${baseUrl}/audio/transcriptions`,
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-    },
-    contentType: multipart.contentType,
-    body: multipart.body,
-    requestUrlImpl: deps.requestUrlImpl,
-  });
+  const response = await withTransientRetry(
+    () =>
+      requestJson<{ text?: string }>({
+        url: `${baseUrl}/audio/transcriptions`,
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+        },
+        contentType: multipart.contentType,
+        body: multipart.body,
+        requestUrlImpl: deps.requestUrlImpl,
+      }),
+    { delaysMs: deps.retryDelaysMs }
+  );
 
   return {
     text: typeof response.text === "string" ? response.text.trim() : "",

@@ -2,9 +2,11 @@ import {
   arrayBufferToBase64,
   CorsOrNetworkError,
   getHeaderCaseInsensitive,
+  isRetryableHttpError,
   requestJson,
   requestRaw,
   streamSSE,
+  withTransientRetry,
   type RequestUrlFn,
 } from "./http";
 import { normalizeGeminiAudioMime } from "../audio/mime";
@@ -200,6 +202,7 @@ export interface GeminiClientDeps {
   fetchImpl?: typeof fetch;
   requestUrlImpl?: RequestUrlFn;
   pollIntervalMs?: number;
+  retryDelaysMs?: number[];
 }
 
 export class GeminiChatProvider implements ChatProvider {
@@ -256,33 +259,44 @@ export class GeminiChatProvider implements ChatProvider {
 
     if (shouldStream) {
       try {
-        return await this.runStreamingTurn(url, headers, payload, params.signal, params.callbacks);
+        return await withTransientRetry(
+          () => this.runStreamingTurn(url, headers, payload, params.signal, params.callbacks),
+          {
+            signal: params.signal,
+            delaysMs: this.deps.retryDelaysMs,
+          }
+        );
       } catch (err) {
         if (!(err instanceof CorsOrNetworkError)) {
           throw err;
         }
         params.callbacks?.onFallbackNotice?.("流式请求不可用（CORS 或网络限制），已自动切换为 requestUrl 模式。");
-        const result = await this.runNonStreamingTurn(url, headers, payload, params.callbacks);
+        const result = await this.runNonStreamingTurn(url, headers, payload, params.signal, params.callbacks);
         return { ...result, usedFallback: true };
       }
     }
 
-    return await this.runNonStreamingTurn(url, headers, payload, params.callbacks);
+    return await this.runNonStreamingTurn(url, headers, payload, params.signal, params.callbacks);
   }
 
   private async runNonStreamingTurn(
     url: string,
     headers: Record<string, string>,
     payload: Record<string, unknown>,
+    signal?: AbortSignal,
     callbacks?: StreamCallbacks
   ): Promise<ChatTurnResult> {
-    const response = await requestJson<Record<string, unknown>>({
-      url,
-      method: "POST",
-      headers,
-      body: JSON.stringify({ ...payload, stream: false }),
-      requestUrlImpl: this.deps.requestUrlImpl,
-    });
+    const response = await withTransientRetry(
+      () =>
+        requestJson<Record<string, unknown>>({
+          url,
+          method: "POST",
+          headers,
+          body: JSON.stringify({ ...payload, stream: false }),
+          requestUrlImpl: this.deps.requestUrlImpl,
+        }),
+      { signal, delaysMs: this.deps.retryDelaysMs }
+    );
 
     const parsed = parseGeminiInteractionResponse(response);
     if (parsed.thinking) {
@@ -485,6 +499,50 @@ export class GeminiChatProvider implements ChatProvider {
   }
 }
 
+export function normalizeGeminiLanguageCodes(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  const lowerAll = trimmed.toLowerCase();
+  if (lowerAll === "auto" || lowerAll === "自动") return [];
+
+  const tokens = trimmed
+    .split(/[,，\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const out: string[] = [];
+  for (const token of tokens) {
+    const low = token.toLowerCase();
+    let normalized = token;
+    if (low === "auto" || low === "自动") {
+      return [];
+    } else if (
+      low === "zh" ||
+      low === "zh-cn" ||
+      low === "zh-hans" ||
+      low === "zh-hans-cn" ||
+      low === "cmn" ||
+      low === "cn"
+    ) {
+      normalized = "cmn-Hans-CN";
+    } else if (low === "zh-hk" || low === "yue" || low === "yue-hk") {
+      normalized = "yue-Hant-HK";
+    }
+    if (!out.includes(normalized)) {
+      out.push(normalized);
+    }
+  }
+  return out;
+}
+
+function parseVocabulary(vocabRaw: string): string[] {
+  return vocabRaw
+    .split(/[,，\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 1000);
+}
+
 function buildTranscriptionConfig(
   mode: GeminiTranscribeMode,
   languagesRaw: string,
@@ -503,24 +561,72 @@ function buildTranscriptionConfig(
     config.mode = "verbatim";
   }
 
-  const languageCodes = languagesRaw
-    .split(/[,，\n]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const languageCodes = normalizeGeminiLanguageCodes(languagesRaw);
   if (languageCodes.length > 0) {
     config.language_codes = languageCodes;
   }
 
-  const vocab = vocabRaw
-    .split(/[,，\n]+/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .slice(0, 1000);
+  const vocab = parseVocabulary(vocabRaw);
   if (vocab.length > 0) {
     config.custom_vocabulary = vocab;
   }
 
   return config;
+}
+
+function buildMultimodalTranscribePrompt(
+  mode: GeminiTranscribeMode,
+  languagesRaw: string,
+  vocabRaw: string
+): string {
+  const langs = normalizeGeminiLanguageCodes(languagesRaw);
+  const vocab = parseVocabulary(vocabRaw);
+
+  const lines: string[] = [
+    "请作为高精度语音转写引擎，将这段音频完整、准确地转写为文字。",
+    "",
+    "硬性要求：",
+    "1. 只输出转写正文，不要添加任何开场白、解释、总结或 Markdown 代码块包裹。",
+    "2. 中文普通话一律输出为简体中文（如音频明确为粤语则按粤语习惯准确记录）。",
+    "3. 中英文混说时，准确保留英文单词、术语、品牌名和缩写的原始拼写。",
+    "4. 结合上下文语境纠正中文同音错别字和断句问题，但绝对不要编造音频中没有说过的内容。",
+  ];
+
+  if (langs.length > 0) {
+    lines.push(`5. 语言提示：${langs.join(", ")}。`);
+  }
+
+  if (mode === "smart") {
+    lines.push(
+      "6. 模式要求（智能润色）：去掉「嗯、啊、呃、那个、就是说」等无意义口语停顿词与结巴重复；若说话人当场改口，只保留最终修正后的意思；补全自然的中文标点并合理分段。"
+    );
+  } else if (mode === "verbatim_diarize") {
+    lines.push(
+      "6. 模式要求（逐字稿 + 说话人）：忠实逐字转写并加上准确标点，每次切换说话人另起一行并标注「说话人 1：」「说话人 2：」等。"
+    );
+  } else {
+    lines.push(
+      "6. 模式要求（逐字稿）：尽可能忠实逐字转写说话人的原话，补全准确的中文标点。"
+    );
+  }
+
+  if (vocab.length > 0) {
+    lines.push(
+      `7. 专有名词与热词参考（请优先按以下拼写识别）：${vocab.join("、")}。`
+    );
+  }
+
+  return lines.join("\n");
+}
+
+function cleanMultimodalTranscript(text: string): string {
+  let out = text.trim();
+  // Strip stray outer markdown code fences if a model accidentally wraps the transcript.
+  const fenceMatch = out.match(/^```[a-zA-Z]*\n([\s\S]*?)\n```$/);
+  if (fenceMatch) {
+    out = fenceMatch[1].trim();
+  }
+  return out;
 }
 
 async function uploadGeminiFileResumable(
@@ -571,6 +677,39 @@ async function uploadGeminiFileResumable(
   return { uri, mimeType: uploadResponse.file?.mimeType || mimeType };
 }
 
+async function prepareGeminiAudioPart(
+  baseUrl: string,
+  apiKey: string,
+  audioBuffer: ArrayBuffer,
+  fileName: string,
+  normalizedMime: string,
+  onProgress: ((status: string) => void) | undefined,
+  deps: GeminiClientDeps
+): Promise<Record<string, unknown>> {
+  if (audioBuffer.byteLength <= INLINE_AUDIO_LIMIT_BYTES) {
+    onProgress?.("正在编码音频并发送至 Gemini...");
+    return {
+      type: "audio",
+      data: arrayBufferToBase64(audioBuffer),
+      mime_type: normalizedMime,
+    };
+  }
+  onProgress?.("音频较大，正在上传至 Gemini Files API...");
+  const uploaded = await uploadGeminiFileResumable(
+    baseUrl,
+    apiKey,
+    audioBuffer,
+    fileName,
+    normalizedMime,
+    deps
+  );
+  return {
+    type: "audio",
+    uri: uploaded.uri,
+    mime_type: normalizeGeminiAudioMime(uploaded.mimeType, fileName),
+  };
+}
+
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -587,6 +726,97 @@ function delay(ms: number, signal?: AbortSignal): Promise<void> {
     };
     signal?.addEventListener("abort", onAbort, { once: true });
   });
+}
+
+export async function transcribeWithGeminiMultimodal(
+  settings: GeminiSettings,
+  audioBuffer: ArrayBuffer,
+  fileName: string,
+  mimeType: string | undefined,
+  options: {
+    mode?: GeminiTranscribeMode;
+    signal?: AbortSignal;
+    onProgress?: (status: string) => void;
+  } = {},
+  deps: GeminiClientDeps = {}
+): Promise<TranscriptionResult> {
+  if (!settings.apiKey.trim()) {
+    throw new Error("请先在设置中填写 Gemini API Key 以使用录音转写。");
+  }
+
+  const baseUrl = normalizeGeminiBaseUrl(settings.baseUrl);
+  const headers = buildHeaders(settings.apiKey);
+  const normalizedMime = normalizeGeminiAudioMime(mimeType, fileName);
+  const primaryModel =
+    settings.multimodalTranscribeModel?.trim() ||
+    settings.model.trim() ||
+    "gemini-helium";
+  const mode = options.mode ?? settings.transcribeMode ?? "smart";
+
+  const audioPart = await prepareGeminiAudioPart(
+    baseUrl,
+    settings.apiKey,
+    audioBuffer,
+    fileName,
+    normalizedMime,
+    options.onProgress,
+    deps
+  );
+
+  const promptText = buildMultimodalTranscribePrompt(
+    mode,
+    settings.transcribeLanguages,
+    settings.customVocabulary
+  );
+
+  const runWithModel = async (modelName: string): Promise<Record<string, unknown>> => {
+    const payload: Record<string, unknown> = {
+      model: modelName,
+      store: false,
+      input: [{ type: "text", text: promptText }, audioPart],
+    };
+    return withTransientRetry(
+      () =>
+        requestJson<Record<string, unknown>>({
+          url: `${baseUrl}/v1/interactions`,
+          method: "POST",
+          headers,
+          body: JSON.stringify(payload),
+          requestUrlImpl: deps.requestUrlImpl,
+        }),
+      {
+        signal: options.signal,
+        delaysMs: deps.retryDelaysMs,
+        onRetry: (attempt, status) => {
+          options.onProgress?.(`遇到 HTTP ${status} 繁忙，正在第 ${attempt} 次重试...`);
+        },
+      }
+    );
+  };
+
+  options.onProgress?.(`Gemini 多模态（${primaryModel}）正在高精度转写...`);
+  let usedModel = primaryModel;
+  let interaction: Record<string, unknown>;
+  try {
+    interaction = await runWithModel(primaryModel);
+  } catch (err) {
+    const fallbackModel = "gemini-3.5-flash-lite";
+    if (isRetryableHttpError(err) && primaryModel !== fallbackModel && !options.signal?.aborted) {
+      options.onProgress?.(`${primaryModel} 暂时繁忙，已自动切换至 ${fallbackModel} 重试...`);
+      usedModel = fallbackModel;
+      interaction = await runWithModel(fallbackModel);
+    } else {
+      throw err;
+    }
+  }
+
+  const parsed = parseGeminiInteractionResponse(interaction);
+  return {
+    text: cleanMultimodalTranscript(parsed.content),
+    provider: "gemini",
+    model: usedModel,
+    fileName,
+  };
 }
 
 export async function transcribeWithGemini(
@@ -611,30 +841,15 @@ export async function transcribeWithGemini(
   const model = settings.transcribeModel.trim() || "gemini-transcribe-1";
   const mode = options.mode ?? settings.transcribeMode ?? "smart";
 
-  let audioPart: Record<string, unknown>;
-  if (audioBuffer.byteLength <= INLINE_AUDIO_LIMIT_BYTES) {
-    options.onProgress?.("正在编码音频并发送至 Gemini Transcribe...");
-    audioPart = {
-      type: "audio",
-      data: arrayBufferToBase64(audioBuffer),
-      mime_type: normalizedMime,
-    };
-  } else {
-    options.onProgress?.("音频较大，正在上传至 Gemini Files API...");
-    const uploaded = await uploadGeminiFileResumable(
-      baseUrl,
-      settings.apiKey,
-      audioBuffer,
-      fileName,
-      normalizedMime,
-      deps
-    );
-    audioPart = {
-      type: "audio",
-      uri: uploaded.uri,
-      mime_type: normalizeGeminiAudioMime(uploaded.mimeType, fileName),
-    };
-  }
+  const audioPart = await prepareGeminiAudioPart(
+    baseUrl,
+    settings.apiKey,
+    audioBuffer,
+    fileName,
+    normalizedMime,
+    options.onProgress,
+    deps
+  );
 
   const useBackground = audioBuffer.byteLength > BACKGROUND_AUDIO_THRESHOLD_BYTES;
   const payload: Record<string, unknown> = {
@@ -651,16 +866,26 @@ export async function transcribeWithGemini(
   };
 
   options.onProgress?.(
-    useBackground ? "正在后台转写超长录音，请稍候..." : "Gemini 正在转写音频内容..."
+    useBackground ? "正在后台转写超长录音，请稍候..." : "Gemini Transcribe 1 正在转写音频内容..."
   );
 
-  let interaction = await requestJson<Record<string, unknown>>({
-    url: `${baseUrl}/v1beta/interactions`,
-    method: "POST",
-    headers,
-    body: JSON.stringify(payload),
-    requestUrlImpl: deps.requestUrlImpl,
-  });
+  let interaction = await withTransientRetry(
+    () =>
+      requestJson<Record<string, unknown>>({
+        url: `${baseUrl}/v1beta/interactions`,
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        requestUrlImpl: deps.requestUrlImpl,
+      }),
+    {
+      signal: options.signal,
+      delaysMs: deps.retryDelaysMs,
+      onRetry: (attempt, status) => {
+        options.onProgress?.(`遇到 HTTP ${status} 繁忙，正在第 ${attempt} 次重试...`);
+      },
+    }
+  );
 
   if (useBackground && typeof interaction.id === "string") {
     const pollMs = deps.pollIntervalMs ?? POLL_INTERVAL_MS;
