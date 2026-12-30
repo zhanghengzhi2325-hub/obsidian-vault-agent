@@ -1,0 +1,885 @@
+/* Vault Agent - Mobile-first Obsidian Plugin Styles */
+
+.vault-agent-root {
+  --va-target-size: 32px;
+  --va-radius: 12px;
+  --va-gap: 8px;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  overflow-wrap: break-word;
+}
+
+@media (pointer: coarse) {
+  .vault-agent-root,
+  .vault-agent-modal,
+  .vault-agent-settings {
+    --va-target-size: 44px;
+  }
+}
+
+.vault-agent-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Header */
+.vault-agent-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: max(8px, env(safe-area-inset-top, 0px)) 12px 8px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  flex-shrink: 0;
+}
+
+.vault-agent-model-pill {
+  min-inline-size: 0;
+  max-inline-size: 62%;
+  min-block-size: var(--va-target-size);
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.vault-agent-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.vault-agent-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: var(--va-target-size);
+  min-block-size: var(--va-target-size);
+  padding: 4px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.vault-agent-icon-btn:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+/* Quick Chips Bar */
+.vault-agent-chips-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px 4px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  flex-shrink: 0;
+}
+
+.vault-agent-chip {
+  flex-shrink: 0;
+  min-block-size: 32px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.vault-agent-chip:hover {
+  background: var(--background-modifier-hover);
+  border-color: var(--interactive-accent);
+}
+
+@media (pointer: coarse) {
+  .vault-agent-chip {
+    min-block-size: 38px;
+    padding: 6px 14px;
+  }
+}
+
+/* Active Note Pill */
+.vault-agent-ctx-row {
+  display: flex;
+  padding: 4px 12px 6px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  flex-shrink: 0;
+}
+
+.vault-agent-ctx-pill {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px dashed var(--background-modifier-border);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.vault-agent-ctx-pill.is-attached {
+  border-style: solid;
+  border-color: var(--interactive-accent);
+  color: var(--text-accent);
+  background: var(--background-modifier-hover);
+}
+
+/* Messages Scroll Area */
+.vault-agent-messages {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px;
+  scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.vault-agent-welcome {
+  margin: auto 0;
+  padding: 18px 16px;
+  border-radius: var(--va-radius);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  text-align: center;
+}
+
+.vault-agent-welcome h3 {
+  margin: 0 0 8px;
+  font-size: var(--font-ui-medium);
+  text-wrap: balance;
+}
+
+.vault-agent-welcome p {
+  margin: 0;
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.vault-agent-msg {
+  max-inline-size: 100%;
+  padding: 10px 12px;
+  border-radius: var(--va-radius);
+  font-size: var(--font-text-size);
+  line-height: 1.55;
+  overflow-wrap: break-word;
+}
+
+.vault-agent-msg :where(a, code) {
+  overflow-wrap: anywhere;
+}
+
+.vault-agent-msg.is-user {
+  align-self: flex-end;
+  max-inline-size: 88%;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  white-space: pre-wrap;
+}
+
+.vault-agent-msg.is-assistant {
+  align-self: stretch;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.vault-agent-msg.is-error {
+  align-self: stretch;
+  background: var(--background-modifier-error-hover);
+  color: var(--text-error);
+  border: 1px solid var(--text-error);
+}
+
+.vault-agent-msg-body {
+  min-inline-size: 0;
+}
+
+.vault-agent-msg-body p:first-child {
+  margin-top: 0;
+}
+
+.vault-agent-msg-body p:last-child {
+  margin-bottom: 0;
+}
+
+.vault-agent-msg-body.is-streaming::after {
+  content: "▍";
+  display: inline-block;
+  margin-left: 2px;
+  color: var(--interactive-accent);
+  animation: va-blink 1s steps(2, start) infinite;
+}
+
+@keyframes va-blink {
+  to {
+    visibility: hidden;
+  }
+}
+
+/* Thinking & Tool Accordions */
+.vault-agent-thinking {
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.vault-agent-thinking summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.vault-agent-thinking-text {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  max-block-size: 160px;
+  overflow-y: auto;
+}
+
+.vault-agent-tools-container {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.vault-agent-tools-container:empty {
+  display: none;
+}
+
+.vault-agent-tool-card {
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+}
+
+.vault-agent-tool-card.is-error {
+  border-color: var(--text-error);
+}
+
+.vault-agent-tool-card.is-awaiting_approval {
+  border-color: var(--text-warning);
+}
+
+.vault-agent-tool-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.vault-agent-tool-name {
+  font-weight: 600;
+  color: var(--text-normal);
+  flex-shrink: 0;
+}
+
+.vault-agent-tool-status {
+  color: var(--text-muted);
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-agent-tool-body pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-top: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-block-size: 140px;
+  overflow-y: auto;
+}
+
+/* Assistant Actions */
+.vault-agent-msg-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.vault-agent-mini-btn {
+  min-block-size: 30px;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  cursor: pointer;
+}
+
+.vault-agent-mini-btn:hover {
+  color: var(--text-normal);
+  border-color: var(--interactive-accent);
+}
+
+@media (pointer: coarse) {
+  .vault-agent-mini-btn {
+    min-block-size: 38px;
+    padding: 4px 12px;
+  }
+}
+
+/* Inline Approval Card */
+.vault-agent-approval-card {
+  padding: 12px;
+  border-radius: var(--va-radius);
+  border: 1.5px solid var(--interactive-accent);
+  background: var(--background-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vault-agent-approval-card.is-destructive {
+  border-color: var(--text-error);
+}
+
+.vault-agent-approval-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vault-agent-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.vault-agent-badge.is-safe {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.vault-agent-badge.is-destructive {
+  background: var(--text-error);
+  color: #fff;
+}
+
+.vault-agent-approval-title {
+  font-weight: 600;
+  font-size: var(--font-ui-small);
+}
+
+.vault-agent-approval-path {
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+  color: var(--text-accent);
+  overflow-wrap: anywhere;
+}
+
+.vault-agent-approval-summary {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.vault-agent-approval-snippet {
+  margin: 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--background-secondary);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-block-size: 140px;
+  overflow-y: auto;
+}
+
+.vault-agent-approval-buttons {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vault-agent-btn {
+  min-block-size: var(--va-target-size);
+  padding: 6px 14px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+/* Bottom Composer */
+.vault-agent-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 8px 10px max(10px, env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  flex-shrink: 0;
+}
+
+.vault-agent-textarea-wrap {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.vault-agent-textarea {
+  field-sizing: content;
+  width: 100%;
+  height: auto;
+  min-block-size: max(var(--va-target-size), 2.5rem);
+  max-block-size: 8.5lh;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-family: inherit;
+  font-size: 16px;
+  line-height: 1.4;
+  resize: none;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+
+.vault-agent-send-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: var(--va-target-size);
+  min-block-size: var(--va-target-size);
+  padding: 0 10px;
+  border-radius: 999px;
+  border: none;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.vault-agent-send-btn.is-stop {
+  background: var(--text-error);
+  color: #fff;
+}
+
+/* Modals */
+.vault-agent-modal {
+  padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  overflow-wrap: break-word;
+}
+
+.vault-agent-modal-title {
+  margin: 0 0 12px;
+  font-size: 1.15em;
+  text-wrap: balance;
+}
+
+.vault-agent-confirm-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.vault-agent-confirm-header .vault-agent-modal-title {
+  margin: 0;
+}
+
+.vault-agent-confirm-meta {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--background-secondary);
+  margin-bottom: 12px;
+}
+
+.vault-agent-confirm-path {
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-small);
+  color: var(--text-accent);
+  overflow-wrap: anywhere;
+}
+
+.vault-agent-confirm-summary {
+  margin-top: 4px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.vault-agent-diff-section {
+  margin-bottom: 12px;
+}
+
+.vault-agent-diff-label {
+  font-size: var(--font-ui-smaller);
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.vault-agent-diff-pre {
+  margin: 0;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-block-size: 220px;
+  overflow-y: auto;
+}
+
+.vault-agent-diff-pre.is-before {
+  border-left: 3px solid var(--text-error);
+}
+
+.vault-agent-diff-pre.is-after {
+  border-left: 3px solid var(--interactive-accent);
+}
+
+.vault-agent-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+  flex-wrap: wrap;
+}
+
+/* History Modal */
+.vault-agent-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-block-size: 60vh;
+  overflow-y: auto;
+}
+
+.vault-agent-history-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.vault-agent-history-item.is-active {
+  border-color: var(--interactive-accent);
+}
+
+.vault-agent-history-select {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  text-align: left;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 4px 6px;
+  cursor: pointer;
+}
+
+.vault-agent-history-title {
+  font-weight: 600;
+  color: var(--text-normal);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-agent-history-meta {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.vault-agent-empty-state {
+  padding: 20px 12px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+/* Audio Modal */
+.vault-agent-tab-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.vault-agent-tab {
+  min-block-size: var(--va-target-size);
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  cursor: pointer;
+}
+
+.vault-agent-tab.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border-color: var(--interactive-accent);
+}
+
+.vault-agent-audio-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--background-secondary);
+}
+
+.vault-agent-inline-label,
+.vault-agent-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-ui-small);
+  min-block-size: 32px;
+}
+
+.vault-agent-record-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 8px;
+}
+
+.vault-agent-record-timer {
+  font-family: var(--font-monospace);
+  font-size: 2rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.vault-agent-level-meter {
+  width: 100%;
+  max-width: 240px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--background-modifier-border);
+  overflow: hidden;
+}
+
+.vault-agent-level-fill {
+  width: 0%;
+  height: 100%;
+  background: var(--interactive-accent);
+  transition: width 80ms linear;
+}
+
+.vault-agent-record-controls {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.vault-agent-record-btn {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  border: none;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.vault-agent-record-btn.is-recording {
+  background: var(--text-error);
+  animation: va-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes va-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(220, 53, 69, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 12px rgba(220, 53, 69, 0);
+  }
+}
+
+.vault-agent-record-hint {
+  text-align: center;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.vault-agent-audio-search {
+  width: 100%;
+  min-block-size: var(--va-target-size);
+  margin-bottom: 10px;
+  font-size: 16px;
+}
+
+.vault-agent-audio-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-block-size: 40vh;
+  overflow-y: auto;
+}
+
+.vault-agent-audio-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-block-size: 48px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.vault-agent-audio-item.is-selected {
+  border-color: var(--interactive-accent);
+}
+
+.vault-agent-audio-item-info {
+  min-inline-size: 0;
+  flex: 1 1 auto;
+}
+
+.vault-agent-audio-item-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-agent-audio-item-meta {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.vault-agent-audio-item-action {
+  color: var(--text-accent);
+  font-size: var(--font-ui-small);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.vault-agent-audio-status {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--background-secondary);
+  color: var(--text-accent);
+  font-size: var(--font-ui-small);
+}
+
+.vault-agent-audio-error {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--background-modifier-error-hover);
+  color: var(--text-error);
+  font-size: var(--font-ui-small);
+}
+
+.vault-agent-audio-result {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.vault-agent-result-title {
+  margin: 0 0 8px;
+  font-size: var(--font-ui-medium);
+}
+
+.vault-agent-result-details {
+  margin-bottom: 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-secondary);
+  padding: 6px 10px;
+}
+
+.vault-agent-result-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: var(--font-ui-small);
+}
+
+.vault-agent-result-pre {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+  font-size: var(--font-ui-small);
+  max-block-size: 200px;
+  overflow-y: auto;
+}
+
+/* Settings */
+.vault-agent-settings-desc {
+  color: var(--text-muted);
+  margin-top: -6px;
+}
+
+.vault-agent-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 12px;
+}
+
+.vault-agent-preset-label {
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
