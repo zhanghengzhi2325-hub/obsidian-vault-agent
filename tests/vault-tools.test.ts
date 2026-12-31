@@ -199,3 +199,86 @@ describe("vault tools & approval gate", () => {
     expect(trashed).toEqual(["Archive/Doc.md"]);
   });
 });
+
+describe("fuzzy Chinese & multi-keyword whole-vault search", () => {
+  it("matches continuous Chinese phrase via CJK bigrams when terms appear separately", async () => {
+    const { app } = createFakeApp({
+      "Finance/HousePlan.md": "今年准备买房，正在比较不同银行的房贷以及 LPR 最新利率走势。",
+      "Notes/Cooking.md": "周末做红烧肉和番茄炒蛋。",
+    });
+    const res = await executeVaultTool(
+      { app, settings: makeSettings() },
+      { id: "fz1", name: "search_notes", arguments: { query: "买房贷款利率" } }
+    );
+    const parsed = JSON.parse(res.content);
+    expect(parsed.totalMatched).toBe(1);
+    expect(parsed.results[0].path).toBe("Finance/HousePlan.md");
+    expect(parsed.results[0].matchedTerms.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("retrieves notes matching different synonyms via keywords array in one call", async () => {
+    const { app } = createFakeApp({
+      "Work/Focus.md": "每天上午保持深度专注工作两小时。",
+      "Habits/Pomodoro.md": "用番茄钟 25 分钟间隔来改善效率。",
+      "Books/Time.md": "时间管理的核心是精力分配。",
+      "Travel/Kyoto.md": "京都赏枫路线攻略。",
+    });
+    const res = await executeVaultTool(
+      { app, settings: makeSettings() },
+      {
+        id: "fz2",
+        name: "search_notes",
+        arguments: { query: "如何更高效学习", keywords: ["专注", "番茄钟", "时间管理"] },
+      }
+    );
+    const parsed = JSON.parse(res.content);
+    const paths = parsed.results.map((r: { path: string }) => r.path);
+    expect(paths).toContain("Work/Focus.md");
+    expect(paths).toContain("Habits/Pomodoro.md");
+    expect(paths).toContain("Books/Time.md");
+    expect(paths).not.toContain("Travel/Kyoto.md");
+  });
+
+  it("matches mixed CJK/Latin and ignores spacing differences", async () => {
+    const { app } = createFakeApp({
+      "Tech/Plugin.md": "如何开发 Obsidian 第三方插件并同步到手机。",
+    });
+    const res = await executeVaultTool(
+      { app, settings: makeSettings() },
+      { id: "fz3", name: "search_notes", arguments: { query: "obsidian插件" } }
+    );
+    const parsed = JSON.parse(res.content);
+    expect(parsed.results[0].path).toBe("Tech/Plugin.md");
+  });
+
+  it("matches note titles via fuzzy subsequence", async () => {
+    const { app } = createFakeApp({
+      "Dev/Obsidian插件开发指南.md": "一些笔记内容。",
+    });
+    const res = await executeVaultTool(
+      { app, settings: makeSettings() },
+      { id: "fz4", name: "search_notes", arguments: { query: "ob插件" } }
+    );
+    const parsed = JSON.parse(res.content);
+    expect(parsed.results[0].path).toBe("Dev/Obsidian插件开发指南.md");
+  });
+
+  it("list_note_titles scans titles with fuzzy filter and performs zero content reads", async () => {
+    const { app } = createFakeApp({
+      "Dev/Obsidian插件开发指南.md": "正文不应被读取",
+      "Life/Grocery.md": "牛奶 鸡蛋",
+    });
+    const cachedReadSpy = vi.spyOn(app.vault, "cachedRead");
+    const readSpy = vi.spyOn(app.vault, "read");
+
+    const res = await executeVaultTool(
+      { app, settings: makeSettings() },
+      { id: "lt1", name: "list_note_titles", arguments: { filter: "ob插件" } }
+    );
+    const parsed = JSON.parse(res.content);
+    expect(parsed.total).toBe(1);
+    expect(parsed.notes[0].path).toBe("Dev/Obsidian插件开发指南.md");
+    expect(cachedReadSpy).not.toHaveBeenCalled();
+    expect(readSpy).not.toHaveBeenCalled();
+  });
+});

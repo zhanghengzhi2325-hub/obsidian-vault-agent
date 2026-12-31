@@ -3,6 +3,8 @@ import { normalizeVaultPath } from "./path-utils";
 
 export interface SearchNotesParams {
   query?: string;
+  keywords?: string[];
+  fuzzy?: boolean;
   folder?: string;
   tag?: string;
   frontmatterKey?: string;
@@ -17,6 +19,7 @@ export interface SearchNoteHit {
   score: number;
   mtime: string;
   tags: string[];
+  matchedTerms: string[];
   snippet: string;
 }
 
@@ -35,6 +38,14 @@ export interface NoteLinksResult {
   backlinks: string[];
 }
 
+export interface NoteTitleEntry {
+  path: string;
+  title: string;
+  tags: string[];
+  headings: string[];
+  modified: string;
+}
+
 function normalizeTag(tag: string): string {
   const trimmed = tag.trim().toLowerCase();
   return trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
@@ -50,42 +61,204 @@ function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function buildSnippet(content: string, terms: string[]): string {
-  const compact = content.replace(/\r\n/g, "\n");
-  if (terms.length === 0) {
-    return compact.trim().slice(0, 180).replace(/\s+/g, " ");
-  }
-  const lower = compact.toLowerCase();
-  let firstIdx = -1;
-  for (const term of terms) {
-    const idx = lower.indexOf(term);
-    if (idx !== -1 && (firstIdx === -1 || idx < firstIdx)) {
-      firstIdx = idx;
+/**
+ * Normalize case and full-width ASCII / ideographic spaces for CJK-friendly matching.
+ */
+export function normalizeSearchText(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 0x3000) {
+      out += " ";
+    } else if (code >= 0xff01 && code <= 0xff5e) {
+      out += String.fromCharCode(code - 0xfee0);
+    } else {
+      out += text[i];
     }
   }
-  if (firstIdx === -1) {
+  return out.toLowerCase();
+}
+
+/**
+ * Remove spaces, hyphens, underscores, and common punctuation so e.g. "Obsidian插件"
+ * matches "Obsidian 插件" and "AI-Agent" matches "AI Agent".
+ */
+export function compactSearchText(text: string): string {
+  return normalizeSearchText(text).replace(/[\s\-_·•.,，。;；:：!！?？'"“”‘’()（）\[\]【】/\\|]+/g, "");
+}
+
+/**
+ * Split continuous mixed CJK/Latin tokens into sub-segments (keeping the original).
+ */
+export function splitMixedSegments(term: string): string[] {
+  const normalized = normalizeSearchText(term).trim();
+  if (!normalized) return [];
+  const out: string[] = [normalized];
+  const segments = normalized.match(/[\u4e00-\u9fff]+|[a-z0-9]+/gi) ?? [];
+  if (segments.length > 1) {
+    for (const seg of segments) {
+      const cleaned = seg.trim();
+      if (cleaned.length >= 2 && !out.includes(cleaned)) {
+        out.push(cleaned);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Generate overlapping 2-char CJK bigrams for Chinese phrases >= 3 chars so
+ * continuous queries like "买房贷款利率" match notes containing "买房", "房贷", "利率" separately.
+ */
+export function extractCjkBigrams(term: string): string[] {
+  const normalized = normalizeSearchText(term);
+  const runs = normalized.match(/[\u4e00-\u9fff]{3,}/g) ?? [];
+  const out: string[] = [];
+  for (const run of runs) {
+    for (let i = 0; i <= run.length - 2; i++) {
+      const bg = run.slice(i, i + 2);
+      if (!out.includes(bg)) {
+        out.push(bg);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Subsequence fuzzy match score for titles, paths, aliases, and headings.
+ * Returns higher score for tighter spans, 0 if characters do not appear in order.
+ */
+export function fuzzySubsequenceScore(query: string, target: string): number {
+  const q = compactSearchText(query);
+  const t = compactSearchText(target);
+  if (q.length < 2 || q.length > t.length) return 0;
+
+  let qIdx = 0;
+  let firstMatch = -1;
+  let lastMatch = -1;
+
+  for (let tIdx = 0; tIdx < t.length && qIdx < q.length; tIdx++) {
+    if (t[tIdx] === q[qIdx]) {
+      if (firstMatch === -1) firstMatch = tIdx;
+      lastMatch = tIdx;
+      qIdx += 1;
+    }
+  }
+
+  if (qIdx < q.length) return 0;
+
+  const span = lastMatch - firstMatch + 1;
+  const density = q.length / span;
+  // Require reasonably tight span so very long titles don't produce noisy matches.
+  if (span > q.length * 4 && q.length <= 4) return 0;
+  return Math.max(2, Math.round(density * 10));
+}
+
+function buildSearchTerms(params: SearchNotesParams, fuzzy: boolean): {
+  primaryTerms: string[];
+  cjkBigrams: string[];
+  rawPhrases: string[];
+} {
+  const rawTokens: string[] = [];
+  if (typeof params.query === "string" && params.query.trim()) {
+    rawTokens.push(
+      ...params.query
+        .split(/[\s,，、;；]+/)
+        .map((t) => t.trim())
+        .filter(Boolean)
+    );
+  }
+  if (Array.isArray(params.keywords)) {
+    for (const kw of params.keywords) {
+      if (typeof kw === "string" && kw.trim()) {
+        rawTokens.push(kw.trim());
+      }
+    }
+  }
+
+  const rawPhrases: string[] = [];
+  const primarySet = new Set<string>();
+  const bigramSet = new Set<string>();
+
+  for (const token of rawTokens) {
+    const norm = normalizeSearchText(token).trim();
+    if (!norm) continue;
+    if (!rawPhrases.includes(norm)) {
+      rawPhrases.push(norm);
+    }
+    for (const seg of splitMixedSegments(norm)) {
+      primarySet.add(seg);
+    }
+    if (fuzzy && bigramSet.size < 24) {
+      for (const bg of extractCjkBigrams(norm)) {
+        if (bigramSet.size >= 24) break;
+        bigramSet.add(bg);
+      }
+    }
+  }
+
+  return {
+    primaryTerms: [...primarySet],
+    cjkBigrams: [...bigramSet],
+    rawPhrases,
+  };
+}
+
+function buildSnippets(content: string, matchTerms: string[]): string {
+  const compact = content.replace(/\r\n/g, "\n");
+  if (matchTerms.length === 0) {
+    return compact.trim().slice(0, 180).replace(/\s+/g, " ");
+  }
+  const lower = normalizeSearchText(compact);
+  const windows: Array<{ start: number; end: number; text: string }> = [];
+
+  for (const term of matchTerms) {
+    if (windows.length >= 2) break;
+    const idx = lower.indexOf(term);
+    if (idx === -1) continue;
+    const start = Math.max(0, idx - 45);
+    const end = Math.min(compact.length, idx + Math.max(85, term.length + 50));
+    const overlaps = windows.some((w) => start < w.end && end > w.start);
+    if (overlaps) continue;
+    const prefix = start > 0 ? "…" : "";
+    const suffix = end < compact.length ? "…" : "";
+    windows.push({
+      start,
+      end,
+      text: `${prefix}${compact.slice(start, end).replace(/\s+/g, " ").trim()}${suffix}`,
+    });
+  }
+
+  if (windows.length === 0) {
     return compact.trim().slice(0, 160).replace(/\s+/g, " ");
   }
-  const start = Math.max(0, firstIdx - 60);
-  const end = Math.min(compact.length, firstIdx + 120);
-  const prefix = start > 0 ? "…" : "";
-  const suffix = end < compact.length ? "…" : "";
-  return `${prefix}${compact.slice(start, end).replace(/\s+/g, " ").trim()}${suffix}`;
+  return windows.map((w) => w.text).join(" / ");
+}
+
+function countOccurrences(haystack: string, needle: string, maxCount = 10): number {
+  if (!needle) return 0;
+  let count = 0;
+  let pos = 0;
+  while (count < maxCount) {
+    const idx = haystack.indexOf(needle, pos);
+    if (idx === -1) break;
+    count += 1;
+    pos = idx + needle.length;
+  }
+  return count;
 }
 
 export async function searchVaultNotes(
   app: App,
   params: SearchNotesParams
 ): Promise<{ totalMatched: number; results: SearchNoteHit[] }> {
+  const fuzzy = params.fuzzy !== false;
   const folderFilter = params.folder ? normalizeVaultPath(params.folder).toLowerCase() : "";
   const tagFilter = params.tag ? normalizeTag(params.tag) : "";
   const fmKey = params.frontmatterKey?.trim() ?? "";
   const fmValue = params.frontmatterValue?.trim().toLowerCase() ?? "";
-  const queryTerms = (params.query ?? "")
-    .toLowerCase()
-    .split(/\s+/)
-    .map((t) => t.trim())
-    .filter(Boolean);
+  const { primaryTerms, cjkBigrams, rawPhrases } = buildSearchTerms(params, fuzzy);
   const maxLimit = Math.min(30, Math.max(1, params.limit ?? 15));
   const cutoffMs =
     params.modifiedWithinDays && params.modifiedWithinDays > 0
@@ -93,7 +266,17 @@ export async function searchVaultNotes(
       : 0;
 
   const files = app.vault.getMarkdownFiles();
-  const candidates: Array<{ file: TFile; cache: CachedMetadata | null; tags: string[]; metaScore: number }> = [];
+  const candidates: Array<{
+    file: TFile;
+    tags: string[];
+    baseNorm: string;
+    baseCompact: string;
+    pathNorm: string;
+    aliasesNorm: string;
+    headingsNorm: string;
+    metaScore: number;
+    metaMatchedTerms: Set<string>;
+  }> = [];
 
   for (const file of files) {
     if (folderFilter) {
@@ -127,30 +310,80 @@ export async function searchVaultNotes(
       }
     }
 
-    // Cheap metadata-only score before touching file contents.
-    let metaScore = 0;
-    const baseLower = file.basename.toLowerCase();
-    const pathLower = file.path.toLowerCase();
-    const headingsText = (cache?.headings ?? [])
-      .map((h) => h.heading.toLowerCase())
-      .join(" ");
+    const baseNorm = normalizeSearchText(file.basename);
+    const baseCompact = compactSearchText(file.basename);
+    const pathNorm = normalizeSearchText(file.path);
+    const headingsNorm = normalizeSearchText(
+      (cache?.headings ?? []).map((h) => h.heading).join(" ")
+    );
     const aliasesRaw = cache?.frontmatter?.aliases;
-    const aliasesText = Array.isArray(aliasesRaw)
-      ? aliasesRaw.join(" ").toLowerCase()
-      : typeof aliasesRaw === "string"
-      ? aliasesRaw.toLowerCase()
-      : "";
+    const aliasesNorm = normalizeSearchText(
+      Array.isArray(aliasesRaw)
+        ? aliasesRaw.join(" ")
+        : typeof aliasesRaw === "string"
+        ? aliasesRaw
+        : ""
+    );
 
-    for (const term of queryTerms) {
-      if (baseLower === term) metaScore += 30;
-      else if (baseLower.includes(term)) metaScore += 14;
-      else if (pathLower.includes(term)) metaScore += 6;
-      if (aliasesText.includes(term)) metaScore += 10;
-      if (headingsText.includes(term)) metaScore += 8;
-      if (tags.some((t) => t.includes(term))) metaScore += 7;
+    let metaScore = 0;
+    const metaMatchedTerms = new Set<string>();
+
+    for (const term of primaryTerms) {
+      const compactTerm = compactSearchText(term);
+      let directMetaHit = false;
+
+      if (baseNorm === term || (compactTerm && baseCompact === compactTerm)) {
+        metaScore += 40;
+        directMetaHit = true;
+      } else if (baseNorm.includes(term) || (compactTerm && baseCompact.includes(compactTerm))) {
+        metaScore += 18;
+        directMetaHit = true;
+      } else if (pathNorm.includes(term)) {
+        metaScore += 8;
+        directMetaHit = true;
+      }
+
+      if (aliasesNorm.includes(term)) {
+        metaScore += 12;
+        directMetaHit = true;
+      }
+      if (headingsNorm.includes(term)) {
+        metaScore += 8;
+        directMetaHit = true;
+      }
+      if (tags.some((t) => normalizeSearchText(t).includes(term))) {
+        metaScore += 8;
+        directMetaHit = true;
+      }
+
+      if (directMetaHit) {
+        metaMatchedTerms.add(term);
+      }
     }
 
-    candidates.push({ file, cache, tags, metaScore });
+    if (fuzzy) {
+      for (const phrase of rawPhrases) {
+        if (metaMatchedTerms.has(phrase)) continue;
+        const subTitle = fuzzySubsequenceScore(phrase, baseNorm);
+        const subAlias = aliasesNorm ? fuzzySubsequenceScore(phrase, aliasesNorm) : 0;
+        if (subTitle > 0 || subAlias > 0) {
+          metaScore += 10 + Math.max(subTitle, subAlias);
+          metaMatchedTerms.add(phrase);
+        }
+      }
+    }
+
+    candidates.push({
+      file,
+      tags,
+      baseNorm,
+      baseCompact,
+      pathNorm,
+      aliasesNorm,
+      headingsNorm,
+      metaScore,
+      metaMatchedTerms,
+    });
   }
 
   const hits: SearchNoteHit[] = [];
@@ -160,8 +393,10 @@ export async function searchVaultNotes(
     if (i > 0 && i % 40 === 0) {
       await yieldToEventLoop();
     }
-    const { file, tags, metaScore } = candidates[i];
-    if (queryTerms.length === 0) {
+    const cand = candidates[i];
+    const { file, tags, metaScore, metaMatchedTerms } = cand;
+
+    if (primaryTerms.length === 0) {
       const content = await app.vault.cachedRead(file);
       hits.push({
         path: file.path,
@@ -169,45 +404,84 @@ export async function searchVaultNotes(
         score: file.stat.mtime / 1e10,
         mtime: new Date(file.stat.mtime).toISOString().slice(0, 10),
         tags: tags.slice(0, 8),
-        snippet: buildSnippet(content, []),
+        matchedTerms: [],
+        snippet: buildSnippets(content, []),
       });
       continue;
     }
 
     const content = await app.vault.cachedRead(file);
-    const lowerContent = content.toLowerCase();
-    let contentScore = 0;
-    let matchedTerms = 0;
+    const normContent = normalizeSearchText(content);
+    const compactContent = compactSearchText(content);
 
-    for (const term of queryTerms) {
-      const inMeta =
-        file.path.toLowerCase().includes(term) ||
-        tags.some((t) => t.includes(term));
-      let occurrences = 0;
-      let pos = 0;
-      while (occurrences < 10) {
-        const idx = lowerContent.indexOf(term, pos);
-        if (idx === -1) break;
-        occurrences += 1;
-        pos = idx + term.length;
+    let contentScore = 0;
+    const matchedPrimary = new Set<string>(metaMatchedTerms);
+    const snippetOrder: string[] = [];
+
+    for (const term of primaryTerms) {
+      const compactTerm = compactSearchText(term);
+      let occ = countOccurrences(normContent, term, 10);
+      if (occ === 0 && compactTerm.length >= 2 && compactTerm !== term) {
+        occ = countOccurrences(compactContent, compactTerm, 6);
       }
-      if (occurrences > 0 || inMeta) {
-        matchedTerms += 1;
-        contentScore += Math.min(occurrences, 6) * 2;
+      if (occ > 0) {
+        matchedPrimary.add(term);
+        contentScore += 6 + Math.min(occ, 6) * 2;
+        if (!snippetOrder.includes(term)) {
+          snippetOrder.push(term);
+        }
       }
     }
 
-    if (matchedTerms === 0) continue;
+    const matchedBigrams: string[] = [];
+    if (fuzzy && cjkBigrams.length > 0) {
+      for (const bg of cjkBigrams) {
+        if (normContent.includes(bg) || cand.baseNorm.includes(bg) || cand.headingsNorm.includes(bg)) {
+          matchedBigrams.push(bg);
+        }
+      }
+    }
 
-    // Strong boost when all query terms match somewhere in the note.
-    const coverageBoost = matchedTerms === queryTerms.length ? 20 : 0;
+    const minBigramHits = Math.min(2, cjkBigrams.length);
+    const qualifiedByBigrams =
+      cjkBigrams.length > 0 &&
+      (matchedBigrams.length >= minBigramHits ||
+        (matchedPrimary.size > 0 && matchedBigrams.length >= 1));
+
+    if (matchedPrimary.size === 0 && !qualifiedByBigrams) {
+      continue;
+    }
+
+    let bigramScore = 0;
+    if (qualifiedByBigrams && cjkBigrams.length > 0) {
+      bigramScore = (matchedBigrams.length / cjkBigrams.length) * 16;
+      for (const bg of matchedBigrams) {
+        if (!snippetOrder.includes(bg)) {
+          snippetOrder.push(bg);
+        }
+      }
+    }
+
+    const coverageBonus =
+      matchedPrimary.size > 1
+        ? Math.min(20, matchedPrimary.size * 5)
+        : matchedPrimary.size === 1 && primaryTerms.length === 1
+        ? 10
+        : 0;
+
+    const matchedTerms = [
+      ...matchedPrimary,
+      ...matchedBigrams.filter((b) => !matchedPrimary.has(b)),
+    ].slice(0, 8);
+
     hits.push({
       path: file.path,
       title: file.basename,
-      score: metaScore + contentScore + coverageBoost,
+      score: Math.round((metaScore + contentScore + bigramScore + coverageBonus) * 10) / 10,
       mtime: new Date(file.stat.mtime).toISOString().slice(0, 10),
       tags: tags.slice(0, 8),
-      snippet: buildSnippet(content, queryTerms),
+      matchedTerms,
+      snippet: buildSnippets(content, snippetOrder),
     });
   }
 
@@ -215,6 +489,80 @@ export async function searchVaultNotes(
   return {
     totalMatched: hits.length,
     results: hits.slice(0, maxLimit),
+  };
+}
+
+/**
+ * Metadata-only vault title scanner (reads zero file contents) so the agent can
+ * discover relevant notes across the whole vault when keyword hits are sparse.
+ */
+export function listVaultNoteTitles(
+  app: App,
+  params: { folder?: string; filter?: string; limit?: number } = {}
+): { total: number; notes: NoteTitleEntry[] } {
+  const folderFilter = params.folder ? normalizeVaultPath(params.folder).toLowerCase() : "";
+  const filterNorm = params.filter ? normalizeSearchText(params.filter).trim() : "";
+  const limit = Math.min(300, Math.max(1, params.limit ?? 100));
+
+  const scored: Array<{ entry: NoteTitleEntry; score: number; mtime: number }> = [];
+
+  for (const file of app.vault.getMarkdownFiles()) {
+    if (folderFilter) {
+      const lowerPath = file.path.toLowerCase();
+      if (!lowerPath.startsWith(`${folderFilter}/`) && lowerPath !== folderFilter) {
+        continue;
+      }
+    }
+    const cache = app.metadataCache.getFileCache(file);
+    const tags = extractTags(cache).slice(0, 8);
+    const headings = (cache?.headings ?? []).slice(0, 6).map((h) => h.heading);
+
+    let score = 0;
+    if (filterNorm) {
+      const baseNorm = normalizeSearchText(file.basename);
+      const pathNorm = normalizeSearchText(file.path);
+      const combined = `${baseNorm} ${pathNorm} ${tags.join(" ")} ${normalizeSearchText(
+        headings.join(" ")
+      )}`;
+      const compactFilter = compactSearchText(filterNorm);
+
+      if (baseNorm.includes(filterNorm) || (compactFilter && compactSearchText(file.basename).includes(compactFilter))) {
+        score = 30;
+      } else if (combined.includes(filterNorm)) {
+        score = 18;
+      } else {
+        score = fuzzySubsequenceScore(filterNorm, baseNorm);
+        if (score === 0) {
+          const bgs = extractCjkBigrams(filterNorm);
+          if (bgs.length > 0) {
+            const bgHits = bgs.filter((bg) => combined.includes(bg)).length;
+            if (bgHits >= Math.min(2, bgs.length)) {
+              score = 6 + bgHits * 3;
+            }
+          }
+        }
+      }
+      if (score === 0) continue;
+    }
+
+    scored.push({
+      entry: {
+        path: file.path,
+        title: file.basename,
+        tags,
+        headings,
+        modified: new Date(file.stat.mtime).toISOString().slice(0, 10),
+      },
+      score,
+      mtime: file.stat.mtime,
+    });
+  }
+
+  scored.sort((a, b) => (filterNorm ? b.score - a.score || b.mtime - a.mtime : b.mtime - a.mtime));
+
+  return {
+    total: scored.length,
+    notes: scored.slice(0, limit).map((s) => s.entry),
   };
 }
 

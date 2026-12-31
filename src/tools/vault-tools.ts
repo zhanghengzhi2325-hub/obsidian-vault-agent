@@ -12,7 +12,12 @@ import {
   getParentFolder,
   normalizeVaultPath,
 } from "./path-utils";
-import { getNoteLinks, getVaultOverview, searchVaultNotes } from "./search";
+import {
+  getNoteLinks,
+  getVaultOverview,
+  listVaultNoteTitles,
+  searchVaultNotes,
+} from "./search";
 
 export interface VaultToolContext {
   app: App;
@@ -223,12 +228,19 @@ export const VAULT_TOOLS: RegisteredTool[] = [
   {
     definition: {
       name: "search_notes",
-      description: "在 Markdown 笔记中按关键词、目录、标签、frontmatter 属性或最近修改天数综合检索并返回摘要片段。",
+      description:
+        "全库模糊检索 Markdown 笔记：支持中文自动二元切词、空格/中英混排容错、标题模糊子序列匹配，以及多同义词/关联词（keywords）并行检索。查模糊概念时强烈建议同时传入 3-8 个相关词。",
       kind: "read",
       parameters: {
         type: "object",
         properties: {
-          query: { type: "string", description: "搜索关键词（多个词用空格分隔）。" },
+          query: { type: "string", description: "用户原始搜索词或短语（支持连续中文词与中英混排）。" },
+          keywords: {
+            type: "array",
+            items: { type: "string" },
+            description: "一组相关词、同义词、近义表达或中英文对应词，全库并行模糊检索，强烈推荐传入 3-8 个联想词。",
+          },
+          fuzzy: { type: "boolean", description: "是否开启中文自动模糊切词与标题模糊匹配，默认 true。" },
           folder: { type: "string", description: "限定搜索的目录路径。" },
           tag: { type: "string", description: "限定标签，如 '#工作' 或 'project'。" },
           frontmatter_key: { type: "string", description: "frontmatter 字段名。" },
@@ -241,6 +253,10 @@ export const VAULT_TOOLS: RegisteredTool[] = [
     execute: async (ctx, args) =>
       searchVaultNotes(ctx.app, {
         query: typeof args.query === "string" ? args.query : undefined,
+        keywords: Array.isArray(args.keywords)
+          ? args.keywords.filter((k): k is string => typeof k === "string")
+          : undefined,
+        fuzzy: typeof args.fuzzy === "boolean" ? args.fuzzy : true,
         folder: typeof args.folder === "string" ? args.folder : undefined,
         tag: typeof args.tag === "string" ? args.tag : undefined,
         frontmatterKey:
@@ -251,6 +267,28 @@ export const VAULT_TOOLS: RegisteredTool[] = [
           typeof args.modified_within_days === "number"
             ? args.modified_within_days
             : undefined,
+        limit: typeof args.limit === "number" ? args.limit : undefined,
+      }),
+  },
+  {
+    definition: {
+      name: "list_note_titles",
+      description:
+        "极速扫描全库笔记标题、标签和各级小标题（不读取正文，手机端零负担）。当关键词搜索结果偏少时，用此工具发现可能相关的笔记。",
+      kind: "read",
+      parameters: {
+        type: "object",
+        properties: {
+          folder: { type: "string", description: "可选文件夹筛选。" },
+          filter: { type: "string", description: "可选模糊筛选词（匹配标题、路径、标签、小标题）。" },
+          limit: { type: "number", description: "最多返回条数，默认 100，最大 300。" },
+        },
+      },
+    },
+    execute: async (ctx, args) =>
+      listVaultNoteTitles(ctx.app, {
+        folder: typeof args.folder === "string" ? args.folder : undefined,
+        filter: typeof args.filter === "string" ? args.filter : undefined,
         limit: typeof args.limit === "number" ? args.limit : undefined,
       }),
   },

@@ -37,7 +37,8 @@ export interface VaultAgentViewHost {
 const TOOL_LABELS: Record<string, string> = {
   get_vault_overview: "知识库概览",
   list_files: "列出文件",
-  search_notes: "搜索笔记",
+  list_note_titles: "浏览笔记标题",
+  search_notes: "全库模糊搜索",
   read_note: "读取笔记",
   get_active_note: "当前笔记",
   get_note_links: "双链关系",
@@ -183,9 +184,9 @@ export class VaultAgentView extends ItemView {
         action: () => this.openAudioModal("vault"),
       },
       {
-        label: "搜索知识库",
+        label: "全库模糊搜",
         action: () => {
-          void this.submitExternalPrompt("帮我在知识库里搜索关于 ", false);
+          void this.submitExternalPrompt("帮我全库模糊检索并总结关于 ", false);
         },
       },
       {
@@ -362,7 +363,7 @@ export class VaultAgentView extends ItemView {
       const empty = this.messagesEl.createDiv({ cls: "vault-agent-welcome" });
       empty.createEl("h3", { text: "你好，我是你的手机知识库智能体" });
       empty.createEl("p", {
-        text: "可以直接让我搜笔记、总结当前文档、整理标签与双链，或点下方麦克风一键录音转写。",
+        text: "直接发一个关键词，我会帮你自动联想相关词、全库模糊检索并汇总笔记；也支持总结当前文档、整理标签与一键录音转写。",
       });
       return;
     }

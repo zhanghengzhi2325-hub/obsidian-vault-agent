@@ -53,6 +53,15 @@ export default class VaultAgentPlugin extends Plugin {
     });
 
     this.addCommand({
+      id: "fuzzy-search-vault",
+      name: "全库模糊检索知识",
+      callback: async () => {
+        const view = await this.activateView();
+        await view.submitExternalPrompt("帮我全库模糊检索并总结关于 ", false);
+      },
+    });
+
+    this.addCommand({
       id: "summarize-active-note",
       name: "AI 总结当前笔记",
       callback: async () => {
