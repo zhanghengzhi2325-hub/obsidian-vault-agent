@@ -1,8 +1,11 @@
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
 import { createChatProvider } from "./providers";
+import type { VaultVectorStore } from "./rag/vector-store";
 import {
   GEMINI_PRESET_MODELS,
   OPENAI_PRESETS,
+  type AnswerStyle,
+  type EmbeddingProviderMode,
   type GeminiThinkingLevel,
   type GeminiTranscribeMode,
   type PluginSettings,
@@ -13,6 +16,7 @@ import {
 
 export interface SettingsHost {
   settings: PluginSettings;
+  vectorStore?: VaultVectorStore;
   saveSettings(): Promise<void>;
   onSettingsChanged?(): void;
 }
@@ -94,8 +98,196 @@ export class VaultAgentSettingTab extends PluginSettingTab {
         });
       });
 
-    // Section 2: Audio & Transcription
-    containerEl.createEl("h3", { text: "2. 录音与转写" });
+    // Section 2: Knowledge-Base Q&A & Semantic Index (RAG)
+    containerEl.createEl("h3", { text: "2. 知识库问答与语义索引（RAG）" });
+
+    new Setting(containerEl)
+      .setName("默认开启「全库直答模式」")
+      .setDesc("开启后，提问时会自动执行语义向量 + 中文模糊混合检索，并优先基于你的知识库综合精简作答。")
+      .addToggle((toggle) => {
+        toggle.setValue(s.rag.kbQaModeByDefault).onChange(async (val) => {
+          s.rag.kbQaModeByDefault = val;
+          await this.persist();
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("默认回答风格")
+      .setDesc("精简结论适合手机竖屏快速阅读（核心结论 → 精简分析 → 参考来源）。")
+      .addDropdown((dd) => {
+        dd.addOption("concise", "精简结论（推荐 · 手机最易读）")
+          .addOption("detailed", "深度展开分析")
+          .setValue(s.rag.answerStyle)
+          .onChange(async (val) => {
+            s.rag.answerStyle = val as AnswerStyle;
+            await this.persist();
+          });
+      });
+
+    if (this.host.vectorStore) {
+      const store = this.host.vectorStore;
+      const formatStats = () => {
+        const st = store.getStats();
+        const extra = st.staleFilesCount > 0 ? ` · 待更新 ${st.staleFilesCount} 篇` : " · 已最新";
+        return `已索引 ${st.indexedFiles} / ${st.totalMarkdownFiles} 篇笔记（${st.totalChunks} 个片段）${st.totalChunks > 0 ? extra : ""}`;
+      };
+
+      const indexSetting = new Setting(containerEl)
+        .setName("语义向量索引状态")
+        .setDesc(formatStats());
+
+      const refreshDesc = () => {
+        indexSetting.setDesc(formatStats());
+        this.host.onSettingsChanged?.();
+      };
+
+      indexSetting.addButton((btn) => {
+        btn.setButtonText("立即增量同步索引").setCta().onClick(async () => {
+          btn.setDisabled(true);
+          btn.setButtonText("同步中...");
+          try {
+            const res = await store.syncIncremental(s, {
+              onProgress: (_done, _total, status) => {
+                indexSetting.setDesc(status);
+              },
+            });
+            new Notice(
+              `语义索引同步完成：更新 ${res.addedOrUpdatedFiles} 篇，移除 ${res.removedFiles} 篇，共 ${res.totalIndexedFiles} 篇（${res.totalChunks} 片段）`,
+              5000
+            );
+          } catch (err) {
+            new Notice(`索引同步失败：${err instanceof Error ? err.message : String(err)}`, 8000);
+          } finally {
+            btn.setDisabled(false);
+            btn.setButtonText("立即增量同步索引");
+            refreshDesc();
+          }
+        });
+      });
+
+      indexSetting.addButton((btn) => {
+        btn.setButtonText("重建全部索引").onClick(async () => {
+          btn.setDisabled(true);
+          btn.setButtonText("重建中...");
+          try {
+            const res = await store.syncIncremental(s, {
+              forceRebuild: true,
+              onProgress: (_done, _total, status) => {
+                indexSetting.setDesc(status);
+              },
+            });
+            new Notice(
+              `语义索引已重建：共 ${res.totalIndexedFiles} 篇（${res.totalChunks} 片段）`,
+              5000
+            );
+          } catch (err) {
+            new Notice(`重建索引失败：${err instanceof Error ? err.message : String(err)}`, 8000);
+          } finally {
+            btn.setDisabled(false);
+            btn.setButtonText("重建全部索引");
+            refreshDesc();
+          }
+        });
+      });
+
+      indexSetting.addButton((btn) => {
+        btn.setButtonText("清空索引").onClick(async () => {
+          btn.setDisabled(true);
+          try {
+            await store.clear();
+            new Notice("已清空本地语义索引");
+          } catch (err) {
+            new Notice(`清空失败：${err instanceof Error ? err.message : String(err)}`, 8000);
+          } finally {
+            btn.setDisabled(false);
+            refreshDesc();
+          }
+        });
+      });
+    }
+
+    new Setting(containerEl)
+      .setName("向量模型服务商")
+      .setDesc("自动模式优先使用 Gemini API Key 生成中文语义向量；未填 Gemini Key 时回退到 OpenAI 兼容 /embeddings。")
+      .addDropdown((dd) => {
+        dd.addOption("auto", "自动选择（推荐 · 优先 Gemini）")
+          .addOption("gemini", "Gemini Embedding")
+          .addOption("openai-compatible", "OpenAI 兼容（/embeddings）")
+          .setValue(s.rag.embeddingProvider)
+          .onChange(async (val) => {
+            s.rag.embeddingProvider = val as EmbeddingProviderMode;
+            await this.persist();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("Gemini Embedding 模型")
+      .setDesc("默认 gemini-embedding-001（支持批量向量化与任务类型优化）；也可填 gemini-embedding-2。")
+      .addText((text) => {
+        text
+          .setPlaceholder("gemini-embedding-001")
+          .setValue(s.rag.geminiEmbeddingModel)
+          .onChange(async (val) => {
+            s.rag.geminiEmbeddingModel = val.trim() || "gemini-embedding-001";
+            await this.persist();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("向量维度")
+      .setDesc("768 维体积小、手机加载快且精度优秀；切换维度后下次同步会自动重建索引。")
+      .addDropdown((dd) => {
+        dd.addOption("768", "768（推荐 · 手机省空间）")
+          .addOption("1536", "1536（平衡）")
+          .addOption("3072", "3072（最高精度）")
+          .setValue(String(s.rag.embeddingDimensions))
+          .onChange(async (val) => {
+            const parsed = Number(val);
+            s.rag.embeddingDimensions = parsed === 1536 || parsed === 3072 ? parsed : 768;
+            await this.persist();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("OpenAI 兼容 Embedding 模型（可选）")
+      .setDesc("例如 text-embedding-3-small、BAAI/bge-m3 等。")
+      .addText((text) => {
+        text
+          .setPlaceholder("text-embedding-3-small")
+          .setValue(s.rag.openaiEmbeddingModel)
+          .onChange(async (val) => {
+            s.rag.openaiEmbeddingModel = val.trim() || "text-embedding-3-small";
+            await this.persist();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("独立向量 Base URL（可选）")
+      .setDesc("留空则复用 OpenAI 兼容对话 Base URL。")
+      .addText((text) => {
+        text
+          .setPlaceholder("留空则复用对话 Base URL")
+          .setValue(s.rag.openaiEmbeddingBaseUrl)
+          .onChange(async (val) => {
+            s.rag.openaiEmbeddingBaseUrl = val.trim();
+            await this.persist();
+          });
+      });
+
+    this.addSecretSetting(
+      containerEl,
+      "独立向量 API Key（可选）",
+      "留空则复用 OpenAI 兼容对话 API Key。",
+      s.rag.openaiEmbeddingApiKey,
+      "留空则复用对话 Key",
+      async (val) => {
+        s.rag.openaiEmbeddingApiKey = val.trim();
+        await this.persist();
+      }
+    );
+
+    // Section 3: Audio & Transcription
+    containerEl.createEl("h3", { text: "3. 录音与转写" });
 
     new Setting(containerEl)
       .setName("转写服务商")
@@ -213,8 +405,8 @@ export class VaultAgentSettingTab extends PluginSettingTab {
         });
       });
 
-    // Section 3: Agent & Safety
-    containerEl.createEl("h3", { text: "3. 智能体与写入安全" });
+    // Section 4: Agent & Safety
+    containerEl.createEl("h3", { text: "4. 智能体与写入安全" });
 
     new Setting(containerEl)
       .setName("知识库写入确认策略")
@@ -266,8 +458,8 @@ export class VaultAgentSettingTab extends PluginSettingTab {
           });
       });
 
-    // Section 4: Network & Mobile Compatibility
-    containerEl.createEl("h3", { text: "4. 手机网络兼容" });
+    // Section 5: Network & Mobile Compatibility
+    containerEl.createEl("h3", { text: "5. 手机网络兼容" });
 
     new Setting(containerEl)
       .setName("启用流式输出")

@@ -1,6 +1,7 @@
 import { TFile, type App } from "obsidian";
 import { isAudioExtension } from "../audio/mime";
 import { transcribeAudioWithSettings } from "../providers";
+import type { VaultVectorStore } from "../rag/vector-store";
 import type {
   ActionPreview,
   GeminiTranscribeMode,
@@ -22,6 +23,7 @@ import {
 export interface VaultToolContext {
   app: App;
   settings: PluginSettings;
+  vectorStore?: VaultVectorStore;
   signal?: AbortSignal;
 }
 
@@ -291,6 +293,41 @@ export const VAULT_TOOLS: RegisteredTool[] = [
         filter: typeof args.filter === "string" ? args.filter : undefined,
         limit: typeof args.limit === "number" ? args.limit : undefined,
       }),
+  },
+  {
+    definition: {
+      name: "semantic_search",
+      description:
+        "基于向量语义索引在全库查找含义相近的笔记片段（即使字面用词完全不同也能召回）。如果索引尚未建立，会提示改用 search_notes。",
+      kind: "read",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "自然语言问题或语义查询。" },
+          limit: { type: "number", description: "返回片段数量，默认 6，最大 15。" },
+        },
+        required: ["query"],
+      },
+    },
+    execute: async (ctx, args) => {
+      const query = getRequiredString(args, "query");
+      const limit = Math.min(15, Math.max(1, Number(args.limit) || 6));
+      if (!ctx.vectorStore || ctx.vectorStore.getStats().totalChunks === 0) {
+        return {
+          indexed: false,
+          message:
+            "语义向量索引尚未建立（可在顶部点「建立语义索引」或在设置中同步）。请先使用 search_notes 搭配 keywords 进行模糊检索。",
+          results: [],
+        };
+      }
+      const hits = await ctx.vectorStore.searchSemantic(ctx.settings, query, limit, {
+        signal: ctx.signal,
+      });
+      return {
+        indexed: true,
+        results: hits,
+      };
+    },
   },
   {
     definition: {

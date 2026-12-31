@@ -11,13 +11,17 @@ import { makeId, runAgentLoop } from "../agent/agent-loop";
 import { createEmptySession, deleteSession, upsertSession } from "../agent/session-store";
 import { buildSystemPrompt } from "../agent/system-prompt";
 import { createChatProvider, getActiveModelLabel } from "../providers";
+import { retrieveVaultKnowledge } from "../rag/hybrid-retrieval";
+import type { VaultVectorStore } from "../rag/vector-store";
 import { ensureFolderExists } from "../tools/vault-tools";
 import { getParentFolder, normalizeVaultPath, sanitizeFileName } from "../tools/path-utils";
 import type {
+  AnswerStyle,
   ChatMessage,
   ChatSession,
   PendingToolAction,
   PluginSettings,
+  RetrievedSource,
   ToolCallRecord,
 } from "../types";
 import { AudioTranscribeModal } from "./audio-modal";
@@ -30,6 +34,7 @@ export interface VaultAgentViewHost {
   settings: PluginSettings;
   sessions: ChatSession[];
   activeSessionId: string;
+  vectorStore?: VaultVectorStore;
   persistSessions(sessions: ChatSession[], activeSessionId: string): Promise<void>;
   openSettingsTab(): void;
 }
@@ -39,6 +44,7 @@ const TOOL_LABELS: Record<string, string> = {
   list_files: "列出文件",
   list_note_titles: "浏览笔记标题",
   search_notes: "全库模糊搜索",
+  semantic_search: "语义向量检索",
   read_note: "读取笔记",
   get_active_note: "当前笔记",
   get_note_links: "双链关系",
@@ -59,8 +65,14 @@ export class VaultAgentView extends ItemView {
   private inputEl!: HTMLTextAreaElement;
   private sendBtnEl!: HTMLButtonElement;
   private modelBtnEl!: HTMLButtonElement;
+  private kbQaPillEl!: HTMLButtonElement;
+  private stylePillEl!: HTMLButtonElement;
+  private indexPillEl!: HTMLButtonElement;
   private activeNotePillEl!: HTMLElement;
   private includeActiveNote: boolean;
+  private kbQaMode: boolean;
+  private answerStyle: AnswerStyle;
+  private indexSyncAbort: AbortController | null = null;
   private isGenerating = false;
   private abortController: AbortController | null = null;
   private pendingApprovalResolver: ((approved: boolean) => void) | null = null;
@@ -72,6 +84,8 @@ export class VaultAgentView extends ItemView {
     super(leaf);
     this.host = host;
     this.includeActiveNote = host.settings.agent.includeActiveNoteByDefault;
+    this.kbQaMode = host.settings.rag.kbQaModeByDefault;
+    this.answerStyle = host.settings.rag.answerStyle;
     const found = host.sessions.find((s) => s.id === host.activeSessionId);
     this.currentSession = found ? { ...found, messages: [...found.messages] } : createEmptySession();
   }
@@ -92,6 +106,7 @@ export class VaultAgentView extends ItemView {
     this.markdownComponent.load();
     this.renderShell();
     this.renderMessages();
+    this.updateRagPills();
     this.updateActiveNotePill();
 
     this.registerEvent(
@@ -103,6 +118,8 @@ export class VaultAgentView extends ItemView {
 
   async onClose(): Promise<void> {
     this.stopGeneration();
+    this.indexSyncAbort?.abort();
+    this.indexSyncAbort = null;
     this.markdownComponent.unload();
   }
 
@@ -110,6 +127,7 @@ export class VaultAgentView extends ItemView {
     if (this.modelBtnEl) {
       this.modelBtnEl.setText(getActiveModelLabel(this.host.settings));
     }
+    this.updateRagPills();
     this.updateActiveNotePill();
   }
 
@@ -162,6 +180,12 @@ export class VaultAgentView extends ItemView {
     const chipsBar = root.createDiv({ cls: "vault-agent-chips-bar" });
     const quickChips: Array<{ label: string; action: () => void }> = [
       {
+        label: "全库问答",
+        action: () => {
+          void this.submitExternalPrompt("基于我的知识库分析并精简回答：", false);
+        },
+      },
+      {
         label: "总结当前笔记",
         action: () => {
           const active = this.app.workspace.getActiveFile();
@@ -184,12 +208,6 @@ export class VaultAgentView extends ItemView {
         action: () => this.openAudioModal("vault"),
       },
       {
-        label: "全库模糊搜",
-        action: () => {
-          void this.submitExternalPrompt("帮我全库模糊检索并总结关于 ", false);
-        },
-      },
-      {
         label: "整理待办",
         action: () => {
           void this.submitExternalPrompt(
@@ -208,8 +226,34 @@ export class VaultAgentView extends ItemView {
       btn.addEventListener("click", chip.action);
     }
 
-    // Active note pill
+    // RAG & Active note pills
     const ctxRow = root.createDiv({ cls: "vault-agent-ctx-row" });
+    this.kbQaPillEl = ctxRow.createEl("button", {
+      cls: "vault-agent-ctx-pill",
+    });
+    this.kbQaPillEl.type = "button";
+    this.kbQaPillEl.addEventListener("click", () => {
+      this.kbQaMode = !this.kbQaMode;
+      this.updateRagPills();
+    });
+
+    this.stylePillEl = ctxRow.createEl("button", {
+      cls: "vault-agent-ctx-pill",
+    });
+    this.stylePillEl.type = "button";
+    this.stylePillEl.addEventListener("click", () => {
+      this.answerStyle = this.answerStyle === "concise" ? "detailed" : "concise";
+      this.updateRagPills();
+    });
+
+    this.indexPillEl = ctxRow.createEl("button", {
+      cls: "vault-agent-ctx-pill",
+    });
+    this.indexPillEl.type = "button";
+    this.indexPillEl.addEventListener("click", () => {
+      void this.handleIndexPillClick();
+    });
+
     this.activeNotePillEl = ctxRow.createEl("button", {
       cls: "vault-agent-ctx-pill",
     });
@@ -336,6 +380,80 @@ export class VaultAgentView extends ItemView {
     }
   }
 
+  private updateRagPills(): void {
+    if (this.kbQaPillEl) {
+      this.kbQaPillEl.setText(this.kbQaMode ? "全库直答：开" : "全库直答：关");
+      this.kbQaPillEl.toggleClass("is-attached", this.kbQaMode);
+      this.kbQaPillEl.setAttr("aria-pressed", String(this.kbQaMode));
+    }
+    if (this.stylePillEl) {
+      this.stylePillEl.setText(this.answerStyle === "concise" ? "精简回答" : "深度分析");
+      this.stylePillEl.toggleClass("is-attached", this.answerStyle === "concise");
+      this.stylePillEl.setAttr("aria-pressed", String(this.answerStyle === "concise"));
+    }
+    if (this.indexPillEl) {
+      if (!this.host.vectorStore) {
+        this.indexPillEl.style.display = "none";
+        return;
+      }
+      this.indexPillEl.style.display = "";
+      if (this.indexSyncAbort) {
+        this.indexPillEl.addClass("is-syncing");
+        return;
+      }
+      this.indexPillEl.removeClass("is-syncing");
+      const stats = this.host.vectorStore.getStats();
+      if (stats.totalChunks === 0) {
+        this.indexPillEl.setText("建立语义索引");
+        this.indexPillEl.removeClass("is-attached");
+      } else {
+        const label =
+          stats.staleFilesCount > 0
+            ? `更新索引 (${stats.indexedFiles}/${stats.totalMarkdownFiles})`
+            : `语义索引 (${stats.indexedFiles}/${stats.totalMarkdownFiles})`;
+        this.indexPillEl.setText(label);
+        this.indexPillEl.toggleClass("is-attached", stats.staleFilesCount === 0);
+      }
+    }
+  }
+
+  private async handleIndexPillClick(): Promise<void> {
+    const store = this.host.vectorStore;
+    if (!store) return;
+
+    if (this.indexSyncAbort) {
+      this.indexSyncAbort.abort();
+      new Notice("正在取消语义索引同步…");
+      return;
+    }
+
+    const controller = new AbortController();
+    this.indexSyncAbort = controller;
+    this.indexPillEl?.addClass("is-syncing");
+    this.indexPillEl?.setText("同步索引中…");
+
+    try {
+      const res = await store.syncIncremental(this.host.settings, {
+        signal: controller.signal,
+        onProgress: (done, total) => {
+          if (total > 0 && this.indexPillEl) {
+            this.indexPillEl.setText(`索引中 ${done}/${total} (点此取消)`);
+          }
+        },
+      });
+      new Notice(
+        `语义索引已同步：更新 ${res.addedOrUpdatedFiles} 篇，移除 ${res.removedFiles} 篇（共 ${res.totalIndexedFiles} 篇 / ${res.totalChunks} 片段）`,
+        5000
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      new Notice(controller.signal.aborted ? msg : `语义索引同步失败：${msg}`, 7000);
+    } finally {
+      this.indexSyncAbort = null;
+      this.updateRagPills();
+    }
+  }
+
   private updateActiveNotePill(): void {
     if (!this.activeNotePillEl) return;
     const active = this.app.workspace.getActiveFile();
@@ -363,7 +481,7 @@ export class VaultAgentView extends ItemView {
       const empty = this.messagesEl.createDiv({ cls: "vault-agent-welcome" });
       empty.createEl("h3", { text: "你好，我是你的手机知识库智能体" });
       empty.createEl("p", {
-        text: "直接发一个关键词，我会帮你自动联想相关词、全库模糊检索并汇总笔记；也支持总结当前文档、整理标签与一键录音转写。",
+        text: "直接提问即可自动检索全库笔记（语义向量 + 中文模糊混合），给出精简结论、要点分析与可点击参考来源；点顶部「建立语义索引」可让回答更懂你的笔记含义。",
       });
       return;
     }
@@ -410,11 +528,47 @@ export class VaultAgentView extends ItemView {
       void this.renderMarkdownInto(bodyEl, msg.content);
     }
 
+    if (msg.retrievedSources && msg.retrievedSources.length > 0) {
+      this.renderRetrievedSources(bubble, msg.retrievedSources);
+    }
+
     if (msg.content) {
       this.appendAssistantActions(bubble, msg.content);
     }
 
     return { bubble, bodyEl, thinkingEl, thinkingPre, toolsContainer };
+  }
+
+  private renderRetrievedSources(bubble: HTMLElement, sources: RetrievedSource[]): void {
+    const existing = bubble.querySelector(".vault-agent-sources");
+    if (existing) existing.remove();
+    if (sources.length === 0) return;
+
+    const row = bubble.createDiv({ cls: "vault-agent-sources" });
+    row.createSpan({ text: "参考来源：", cls: "vault-agent-sources-label" });
+    const sourcePath = this.app.workspace.getActiveFile()?.path ?? "";
+    for (const src of sources) {
+      const badge =
+        src.matchType === "hybrid"
+          ? " · 混合"
+          : src.matchType === "semantic"
+          ? " · 语义"
+          : "";
+      const btn = row.createEl("button", {
+        text: `${src.title}${badge}`,
+        cls: "vault-agent-source-pill",
+        attr: { title: src.path },
+      });
+      btn.type = "button";
+      btn.addEventListener("click", () => {
+        void this.app.workspace.openLinkText(src.path, sourcePath, false);
+      });
+    }
+
+    const actions = bubble.querySelector(".vault-agent-msg-actions");
+    if (actions) {
+      bubble.insertBefore(row, actions);
+    }
   }
 
   private ensureThinkingBlock(bubble: HTMLElement): {
@@ -629,14 +783,45 @@ export class VaultAgentView extends ItemView {
       }
     >();
 
+    let statusEl: HTMLElement | null = null;
     try {
       const provider = createChatProvider(this.host.settings);
       const activePath = this.app.workspace.getActiveFile()?.path ?? null;
+
+      let ragContextBlock = "";
+      let retrievedSources: RetrievedSource[] = [];
+      if (this.kbQaMode) {
+        statusEl = this.messagesEl.createDiv({
+          cls: "vault-agent-msg is-status",
+          text:
+            this.host.vectorStore && this.host.vectorStore.getStats().totalChunks > 0
+              ? "正在全库语义 + 中文模糊检索相关笔记…"
+              : "正在全库中文模糊检索相关笔记…",
+        });
+        this.scrollToBottom();
+        const retrieval = await retrieveVaultKnowledge(
+          this.app,
+          this.host.vectorStore,
+          this.host.settings,
+          text,
+          { signal: controller.signal }
+        );
+        ragContextBlock = retrieval.contextBlock;
+        retrievedSources = retrieval.sources;
+        statusEl.remove();
+        statusEl = null;
+      }
+
       const systemInstruction = buildSystemPrompt({
         settings: this.host.settings,
         activeNotePath: activePath,
         includeActiveNote: this.includeActiveNote,
+        kbQaMode: this.kbQaMode,
+        answerStyle: this.answerStyle,
+        ragContextBlock,
       });
+
+      let firstAssistantMsgId: string | null = null;
 
       const result = await runAgentLoop({
         provider,
@@ -644,6 +829,7 @@ export class VaultAgentView extends ItemView {
           app: this.app,
           settings: this.host.settings,
           signal: controller.signal,
+          vectorStore: this.host.vectorStore,
         },
         history: this.currentSession.messages,
         systemInstruction,
@@ -653,6 +839,12 @@ export class VaultAgentView extends ItemView {
           onAssistantStart: (msg) => {
             const refs = this.appendMessageElement(msg);
             refs.bodyEl.addClass("is-streaming");
+            if (!firstAssistantMsgId) {
+              firstAssistantMsgId = msg.id;
+              if (retrievedSources.length > 0) {
+                this.renderRetrievedSources(refs.bubble, retrievedSources);
+              }
+            }
             activeBubbleRefs.set(msg.id, refs);
             this.scrollToBottom();
           },
@@ -682,6 +874,9 @@ export class VaultAgentView extends ItemView {
               void this.renderMarkdownInto(refs.bodyEl, msg.content);
               this.appendAssistantActions(refs.bubble, msg.content);
             }
+            if (msg.id === firstAssistantMsgId && retrievedSources.length > 0) {
+              this.renderRetrievedSources(refs.bubble, retrievedSources);
+            }
             this.scrollToBottom();
           },
           onFallbackNotice: (notice) => {
@@ -691,6 +886,13 @@ export class VaultAgentView extends ItemView {
             this.showInlineApprovalCard(pendingAction),
         },
       });
+
+      if (retrievedSources.length > 0) {
+        const firstAssistant = result.newMessages.find((m) => m.role === "assistant");
+        if (firstAssistant) {
+          firstAssistant.retrievedSources = retrievedSources;
+        }
+      }
 
       this.currentSession.messages.push(...result.newMessages);
       await this.saveCurrentSession();
@@ -704,6 +906,7 @@ export class VaultAgentView extends ItemView {
         this.scrollToBottom();
       }
     } finally {
+      statusEl?.remove();
       this.isGenerating = false;
       this.abortController = null;
       this.updateSendButtonState();

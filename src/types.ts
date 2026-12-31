@@ -64,6 +64,27 @@ export interface AudioSettings {
   autoSummarizeAfterTranscribe: boolean;
 }
 
+export type AnswerStyle = "concise" | "detailed";
+
+export type EmbeddingProviderMode = "auto" | "gemini" | "openai-compatible";
+
+export interface RagSettings {
+  kbQaModeByDefault: boolean;
+  answerStyle: AnswerStyle;
+  embeddingProvider: EmbeddingProviderMode;
+  geminiEmbeddingModel: string;
+  embeddingDimensions: number;
+  openaiEmbeddingModel: string;
+  openaiEmbeddingBaseUrl: string;
+  openaiEmbeddingApiKey: string;
+}
+
+export interface RetrievedSource {
+  path: string;
+  title: string;
+  matchType: "semantic" | "fuzzy" | "hybrid";
+}
+
 export interface PluginSettings {
   activeProvider: ProviderKind;
   gemini: GeminiSettings;
@@ -71,6 +92,7 @@ export interface PluginSettings {
   network: NetworkSettings;
   agent: AgentSettings;
   audio: AudioSettings;
+  rag: RagSettings;
 }
 
 export const GEMINI_PRESET_MODELS: Array<{ id: string; label: string }> = [
@@ -156,6 +178,16 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     transcriptNotesFolder: "Voice Notes",
     autoSummarizeAfterTranscribe: true,
   },
+  rag: {
+    kbQaModeByDefault: true,
+    answerStyle: "concise",
+    embeddingProvider: "auto",
+    geminiEmbeddingModel: "gemini-embedding-001",
+    embeddingDimensions: 768,
+    openaiEmbeddingModel: "text-embedding-3-small",
+    openaiEmbeddingBaseUrl: "",
+    openaiEmbeddingApiKey: "",
+  },
 };
 
 export interface JsonSchemaProperty {
@@ -230,6 +262,7 @@ export interface ChatMessage {
   isError?: boolean;
   /** Verbatim Gemini Interactions steps returned by the model for stateless continuity. */
   geminiRawSteps?: Record<string, unknown>[];
+  retrievedSources?: RetrievedSource[];
   providerKind?: ProviderKind;
   timestamp: number;
   usage?: TokenUsage;
@@ -250,6 +283,7 @@ export interface PluginPersistedData {
     network?: Partial<NetworkSettings>;
     agent?: Partial<AgentSettings>;
     audio?: Partial<AudioSettings>;
+    rag?: Partial<RagSettings>;
   };
   sessions?: ChatSession[];
   activeSessionId?: string;
@@ -314,6 +348,10 @@ export function mergeSettings(
     audio: {
       ...DEFAULT_SETTINGS.audio,
       ...(saved?.audio ?? {}),
+    },
+    rag: {
+      ...DEFAULT_SETTINGS.rag,
+      ...(saved?.rag ?? {}),
     },
   };
 }

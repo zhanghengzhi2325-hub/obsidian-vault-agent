@@ -1,9 +1,9 @@
 {
   "id": "vault-agent",
   "name": "Vault Agent",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "minAppVersion": "1.5.0",
-  "description": "Mobile-first AI agent for Obsidian (Gemini & OpenAI-compatible): search notes, summarize, manage vault with confirmation, and record/transcribe audio.",
+  "description": "Mobile-first AI agent for Obsidian (Gemini & OpenAI-compatible): NotebookLM-like knowledge-base Q&A with hybrid semantic + fuzzy search, concise summaries, vault management with confirmation, and audio recording/transcription.",
   "author": "Vault Agent",
   "isDesktopOnly": false
 }

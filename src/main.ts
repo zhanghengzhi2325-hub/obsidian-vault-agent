@@ -1,5 +1,6 @@
 import { Notice, Platform, Plugin, TFile, type WorkspaceLeaf } from "obsidian";
 import { isAudioExtension } from "./audio/mime";
+import { VaultVectorStore } from "./rag/vector-store";
 import { VaultAgentSettingTab } from "./settings";
 import {
   DEFAULT_SETTINGS,
@@ -15,13 +16,17 @@ export default class VaultAgentPlugin extends Plugin {
   settings: PluginSettings = { ...DEFAULT_SETTINGS };
   sessions: ChatSession[] = [];
   activeSessionId = "";
+  vectorStore!: VaultVectorStore;
 
   async onload(): Promise<void> {
     await this.loadPluginData();
+    this.vectorStore = new VaultVectorStore(this.app, this.manifest.id);
+    await this.vectorStore.load();
 
     this.registerView(VIEW_TYPE_VAULT_AGENT, (leaf: WorkspaceLeaf) => {
       return new VaultAgentView(leaf, {
         settings: this.settings,
+        vectorStore: this.vectorStore,
         sessions: this.sessions,
         activeSessionId: this.activeSessionId,
         persistSessions: async (sessions, activeSessionId) => {
@@ -58,6 +63,31 @@ export default class VaultAgentPlugin extends Plugin {
       callback: async () => {
         const view = await this.activateView();
         await view.submitExternalPrompt("帮我全库模糊检索并总结关于 ", false);
+      },
+    });
+
+    this.addCommand({
+      id: "sync-semantic-index",
+      name: "同步知识库语义索引",
+      callback: async () => {
+        const notice = new Notice("正在增量同步知识库语义索引…", 0);
+        try {
+          const result = await this.vectorStore.syncIncremental(this.settings, {
+            onProgress: (_done, _total, status) => {
+              notice.setMessage(status);
+            },
+          });
+          notice.setMessage(
+            `索引同步完成：更新 ${result.addedOrUpdatedFiles} 篇，移除 ${result.removedFiles} 篇，共 ${result.totalIndexedFiles} 篇（${result.totalChunks} 片段）`
+          );
+          setTimeout(() => notice.hide(), 4000);
+          this.onSettingsChanged();
+        } catch (err) {
+          notice.setMessage(
+            `索引同步失败：${err instanceof Error ? err.message : String(err)}`
+          );
+          setTimeout(() => notice.hide(), 6000);
+        }
       },
     });
 
